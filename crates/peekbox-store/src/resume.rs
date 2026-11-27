@@ -1,4 +1,7 @@
 //! Resume tokens from confirm and snapshot manifests.
+//! A parent compare stays inside one tree. Mail, the mailbox list, and contacts do not share sequences.
+
+use std::collections::BTreeSet;
 
 use crate::error::Error;
 use crate::manifest::{JmapState, Kind};
@@ -6,16 +9,20 @@ use crate::manifest::{JmapState, Kind};
 /// One complete manifest the resume function may see.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeRow {
+    /// Tree name. Mail uses `mail/{mailbox}`. The list uses `mailboxes`. Contacts use `contacts`.
+    pub tree: String,
     /// Object key. Ties break toward the lowest key.
     pub key: String,
-    /// Sequence number.
+    /// Sequence number. It is compared only with rows in the same tree.
     pub seq: u64,
-    /// Parent sequence.
+    /// Parent sequence in the same tree.
     pub parent: u64,
     /// Manifest kind.
     pub kind: Kind,
     /// Tokens. A delta has none. A candidate has the four tokens.
     pub jmap_state: Option<JmapState>,
+    /// Write time. Across trees, a later write wins.
+    pub written_unix: u64,
 }
 
 /// Resume result. A fork is not a token.
@@ -26,22 +33,59 @@ pub enum Resume {
     Empty,
     /// Two candidates share a parent. The writer stops.
     Fork,
-    /// Tokens from the highest sequence, then the lowest key.
+    /// Tokens from one tree, then the newest write across trees.
     State(JmapState),
 }
 
 /// Pick sync tokens. A delta is not a candidate. A confirm whose parent is absent is not a candidate.
 ///
+/// Parents are compared inside one tree. Two trees may both use parent 1. That is not a fork.
+///
 /// # Errors
 ///
 /// This function does not fail. The `Result` lets callers use `?` with store errors.
 pub fn sync_state(rows: &[ResumeRow]) -> Result<Resume, Error> {
+    let mut names = BTreeSet::new();
+    for row in rows {
+        names.insert(row.tree.as_str());
+    }
+    let mut winners = Vec::new();
+    for name in names {
+        let group: Vec<ResumeRow> = rows
+            .iter()
+            .filter(|row| row.tree == name)
+            .cloned()
+            .collect();
+        match one_tree(&group)? {
+            TreePick::Empty => {}
+            TreePick::Fork => return Ok(Resume::Fork),
+            TreePick::Row(row) => winners.push(row),
+        }
+    }
+    let chosen = winners.into_iter().max_by(|left, right| {
+        left.written_unix
+            .cmp(&right.written_unix)
+            .then_with(|| right.key.cmp(&left.key))
+    });
+    match chosen.and_then(|row| row.jmap_state) {
+        Some(state) => Ok(Resume::State(state)),
+        None => Ok(Resume::Empty),
+    }
+}
+
+enum TreePick {
+    Empty,
+    Fork,
+    Row(ResumeRow),
+}
+
+fn one_tree(rows: &[ResumeRow]) -> Result<TreePick, Error> {
     let candidates = candidates(rows);
     if candidates.is_empty() {
-        return Ok(Resume::Empty);
+        return Ok(TreePick::Empty);
     }
     if shared_parent(&candidates) {
-        return Ok(Resume::Fork);
+        return Ok(TreePick::Fork);
     }
     let chosen = candidates
         .into_iter()
@@ -51,10 +95,7 @@ pub fn sync_state(rows: &[ResumeRow]) -> Result<Resume, Error> {
                 .then_with(|| right.key.cmp(&left.key))
         })
         .ok_or_else(|| Error::invalid("candidate set"))?;
-    match chosen.jmap_state {
-        Some(state) => Ok(Resume::State(state)),
-        None => Ok(Resume::Empty),
-    }
+    Ok(TreePick::Row(chosen))
 }
 
 fn candidates(rows: &[ResumeRow]) -> Vec<ResumeRow> {
@@ -108,11 +149,29 @@ mod tests {
 
     fn row(key: &str, seq: u64, parent: u64, kind: Kind, email: Option<&str>) -> ResumeRow {
         ResumeRow {
+            tree: "mail".to_string(),
             key: key.to_string(),
             seq,
             parent,
             kind,
             jmap_state: email.map(state),
+            written_unix: 0,
+        }
+    }
+
+    fn row_in(
+        tree: &str,
+        key: &str,
+        seq: u64,
+        parent: u64,
+        kind: Kind,
+        email: Option<&str>,
+        written_unix: u64,
+    ) -> ResumeRow {
+        ResumeRow {
+            tree: tree.to_string(),
+            written_unix,
+            ..row(key, seq, parent, kind, email)
         }
     }
 
@@ -159,5 +218,22 @@ mod tests {
             row("b", 4, 5, Kind::Confirm, Some("s2")),
         ];
         assert_eq!(sync_state(&rows).unwrap(), Resume::Empty);
+    }
+
+    #[test]
+    fn the_same_parent_in_two_trees_is_not_a_fork() {
+        let rows = [
+            row_in("mail/box", "a", 1, 0, Kind::Snapshot, Some("s1"), 1),
+            row_in("mail/box", "b", 2, 1, Kind::Confirm, Some("s1"), 1),
+            row_in("mail/other", "c", 1, 0, Kind::Snapshot, Some("s2"), 2),
+            row_in("mail/other", "d", 2, 1, Kind::Confirm, Some("s2"), 2),
+        ];
+        match sync_state(&rows).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s2"),
+            other => panic!("expected state, got {other:?}"),
+        }
+        let mut forked = rows.to_vec();
+        forked.push(row_in("mail/box", "e", 3, 1, Kind::Confirm, Some("s3"), 3));
+        assert_eq!(sync_state(&forked).unwrap(), Resume::Fork);
     }
 }

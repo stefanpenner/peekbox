@@ -41,9 +41,9 @@ struct Loaded {
 
 /// Build the view. Invalid and incomplete manifests are skipped.
 ///
-/// Manifests with `seq` lower than the start snapshot are not part of the view.
-/// A confirm stamp shares its parent with the next data manifest. Fork counts
-/// confirmed manifests, so that pair is not a fork.
+/// Every complete manifest contributes its `jmap_id`s. A newer snapshot does not hide an older id.
+/// The wire uid is [`synth_uid`] of that id. A confirm stamp shares its parent with the next data
+/// manifest. Fork counts confirmed manifests, so that pair is not a fork.
 ///
 /// # Errors
 ///
@@ -57,19 +57,17 @@ pub fn visible_view(
 ) -> Result<VisibleView, Error> {
     let loaded = load(account, mailbox, raws, blob_sizes);
     let start = newest_snapshot(&loaded);
-    let start_seq = start.as_ref().map_or(0, |item| item.manifest.seq);
-    let visible: Vec<Loaded> = loaded
-        .into_iter()
-        .filter(|item| item.manifest.seq >= start_seq)
-        .collect();
-    let confirmed: Vec<Loaded> = visible
+    let confirmed: Vec<Loaded> = loaded
         .iter()
         .filter(|item| item.confirmed)
         .cloned()
         .collect();
     let (tip, chain, walk_fork) = walk(start, &confirmed);
-    let fork = walk_fork || shared_parent(&confirmed) || off_chain(&confirmed, &chain);
-    let entries = assign_uids(&confirmed)?;
+    let fork = walk_fork
+        || shared_parent(&confirmed)
+        || off_chain(&confirmed, &chain)
+        || snapshot_omits_older(&loaded);
+    let entries = assign_uids(&loaded)?;
     let uidnext = view_uidnext(tip.as_ref(), &entries)?;
     Ok(VisibleView {
         seq: tip.map_or(0, |item| item.manifest.seq),
@@ -156,7 +154,9 @@ fn newest_snapshot(loaded: &[Loaded]) -> Option<Loaded> {
 fn walk(start: Option<Loaded>, confirmed: &[Loaded]) -> (Option<Loaded>, Vec<String>, bool) {
     let mut fork = false;
     let mut chain = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut current = if let Some(start) = start {
+        seen.insert(start.key.clone());
         chain.push(start.key.clone());
         start
     } else {
@@ -174,6 +174,10 @@ fn walk(start: Option<Loaded>, confirmed: &[Loaded]) -> (Option<Loaded>, Vec<Str
         let Some(next) = next else {
             break;
         };
+        if !seen.insert(next.key.clone()) {
+            fork = true;
+            break;
+        }
         if next.manifest.parent != current.manifest.seq {
             fork = true;
         }
@@ -191,11 +195,7 @@ fn walk(start: Option<Loaded>, confirmed: &[Loaded]) -> (Option<Loaded>, Vec<Str
 fn children_of(current: &Loaded, confirmed: &[Loaded]) -> (Option<Loaded>, bool) {
     let mut kids: Vec<Loaded> = confirmed
         .iter()
-        .filter(|item| {
-            item.manifest.parent == current.manifest.seq
-                && item.key != current.key
-                && extends(&current.manifest, &item.manifest)
-        })
+        .filter(|item| item.manifest.parent == current.manifest.seq && item.key != current.key)
         .cloned()
         .collect();
     kids.sort_by(|left, right| left.key.cmp(&right.key));
@@ -218,45 +218,20 @@ fn empty_cursor() -> Manifest {
     }
 }
 
-fn extends(parent: &Manifest, child: &Manifest) -> bool {
-    if child.uidvalidity != parent.uidvalidity && parent.seq != 0 {
-        return false;
-    }
-    let mut known = BTreeMap::new();
-    for entry in &parent.entries {
-        known.insert(entry.jmap_id.as_str(), entry);
-    }
-    if !known
-        .keys()
-        .all(|id| child.entries.iter().any(|entry| entry.jmap_id == *id))
-    {
-        return false;
-    }
-    for entry in &child.entries {
-        if let Some(prev) = known.get(entry.jmap_id.as_str()) {
-            if entry.uid != prev.uid || entry.blob != prev.blob || entry.size != prev.size {
-                return false;
-            }
-        }
-    }
-    let mut new_uids: Vec<u32> = child
-        .entries
-        .iter()
-        .filter(|entry| !known.contains_key(entry.jmap_id.as_str()))
-        .map(|entry| entry.uid)
-        .collect();
-    new_uids.sort_unstable();
-    let mut expect = parent.uidnext;
-    for uid in new_uids {
-        if uid != expect {
-            return false;
-        }
-        expect = match expect.checked_add(1) {
-            Some(next) => next,
-            None => return false,
-        };
-    }
-    child.uidnext == expect
+fn snapshot_omits_older(loaded: &[Loaded]) -> bool {
+    loaded.iter().any(|snap| {
+        snap.manifest.kind == Kind::Snapshot
+            && loaded.iter().any(|older| {
+                older.manifest.seq < snap.manifest.seq
+                    && older.manifest.entries.iter().any(|entry| {
+                        !snap
+                            .manifest
+                            .entries
+                            .iter()
+                            .any(|kept| kept.jmap_id == entry.jmap_id)
+                    })
+            })
+    })
 }
 
 fn shared_parent(confirmed: &[Loaded]) -> bool {
@@ -275,28 +250,29 @@ fn off_chain(confirmed: &[Loaded], chain: &[String]) -> bool {
         .any(|item| !chain.iter().any(|key| key == &item.key))
 }
 
-fn assign_uids(confirmed: &[Loaded]) -> Result<Vec<Entry>, Error> {
-    let mut ordered = confirmed.to_vec();
+fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
+    let mut ordered = loaded.to_vec();
     ordered.sort_by(|left, right| left.key.cmp(&right.key));
-    let mut used = BTreeSet::new();
-    let mut chosen: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
     for item in &ordered {
         for entry in &item.manifest.entries {
-            if chosen.contains_key(&entry.jmap_id) {
-                continue;
-            }
-            let uid = if used.contains(&entry.uid) {
-                synth_uid(&entry.jmap_id, &used)?
-            } else {
-                entry.uid
-            };
-            used.insert(uid);
-            let mut wire = entry.clone();
-            wire.uid = uid;
-            chosen.insert(entry.jmap_id.clone(), wire);
+            fields
+                .entry(entry.jmap_id.clone())
+                .or_insert_with(|| entry.clone());
         }
     }
-    let mut entries: Vec<Entry> = chosen.into_values().collect();
+    let mut ids: Vec<String> = fields.keys().cloned().collect();
+    ids.sort();
+    let mut used = BTreeSet::new();
+    let mut entries = Vec::new();
+    for id in ids {
+        let Some(mut entry) = fields.remove(&id) else {
+            continue;
+        };
+        entry.uid = synth_uid(&id, &used)?;
+        used.insert(entry.uid);
+        entries.push(entry);
+    }
     entries.sort_by_key(|entry| entry.uid);
     Ok(entries)
 }
@@ -315,7 +291,7 @@ fn view_uidnext(tip: Option<&Loaded>, entries: &[Entry]) -> Result<u32, Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::{visible_view, RawManifest, VisibleView};
     use crate::key::{hash16, manifest_key};
@@ -378,6 +354,10 @@ mod tests {
         visible_view("acct", "box", raws, &sizes()).unwrap()
     }
 
+    fn wire(id: &str) -> u32 {
+        synth_uid(id, &BTreeSet::new()).unwrap()
+    }
+
     fn ids(view: &VisibleView) -> Vec<(String, u32)> {
         view.entries
             .iter()
@@ -408,42 +388,61 @@ mod tests {
         let got = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
         assert!(!got.fork);
         assert_eq!(got.seq, 3);
-        assert_eq!(ids(&got), vec![("A".to_string(), 1), ("B".to_string(), 2)]);
+        assert_eq!(
+            ids(&got),
+            vec![("A".to_string(), wire("A")), ("B".to_string(), wire("B"))]
+        );
         assert_eq!(got.uidvalidity, 1);
-        assert_eq!(got.uidnext, 3);
+        assert_eq!(got.uidnext, wire("A").max(wire("B")) + 1);
     }
 
     #[test]
-    fn orphan_is_hidden_and_is_not_a_fork() {
+    fn an_older_complete_manifest_stays_visible() {
         let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
         let later = manifest(3, 0, Kind::Snapshot, Some("s3"), vec![entry(1, "B")], 2);
         let later_stamp = manifest(4, 3, Kind::Confirm, Some("s3"), vec![entry(1, "B")], 2);
         let got = view(&[raw(&snap), raw(&later), raw(&later_stamp)]);
-        assert!(!got.fork);
-        assert_eq!(ids(&got), vec![("B".to_string(), 1)]);
+        assert!(got.fork);
+        assert_eq!(
+            ids(&got),
+            vec![("A".to_string(), wire("A")), ("B".to_string(), wire("B"))]
+        );
         assert_eq!(got.seq, 3);
     }
 
     #[test]
-    fn seq_below_the_snapshot_does_not_change_uids() {
+    fn a_newer_snapshot_keeps_an_older_id() {
         let old = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "Z")], 2);
         let old_stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "Z")], 2);
-        let snap = manifest(5, 1, Kind::Snapshot, Some("s5"), vec![entry(1, "A")], 2);
+        let snap = manifest(5, 2, Kind::Snapshot, Some("s5"), vec![entry(1, "A")], 2);
         let stamp = manifest(6, 5, Kind::Confirm, Some("s5"), vec![entry(1, "A")], 2);
         let got = view(&[raw(&old), raw(&old_stamp), raw(&snap), raw(&stamp)]);
-        assert_eq!(ids(&got), vec![("A".to_string(), 1)]);
-        assert!(!ids(&got).iter().any(|(id, _)| id == "Z"));
+        let mut names: Vec<_> = got
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["A".to_string(), "Z".to_string()]);
+        assert!(got.fork);
+        let uid_z = got
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == "Z")
+            .unwrap()
+            .uid;
+        assert_eq!(uid_z, wire("Z"));
     }
 
     #[test]
-    fn incomplete_invalid_and_unconfirmed_are_skipped() {
+    fn invalid_and_incomplete_manifests_are_skipped() {
         let mut snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
         snap.entries[0].blob = "ab".repeat(32);
         let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
         let mut bad = raw(&snap);
         bad.body = b"{".to_vec();
         let got = view(&[bad, raw(&stamp)]);
-        assert!(got.entries.is_empty());
+        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
         assert!(!got.fork);
     }
 
@@ -530,70 +529,44 @@ mod tests {
     }
 
     #[test]
-    fn a_lower_key_can_change_a_wire_uid() {
+    fn a_lower_key_does_not_change_the_wire_uid() {
         let higher = manifest(3, 0, Kind::Snapshot, Some("s3"), vec![entry(1, "A")], 2);
         let higher_stamp = manifest(4, 3, Kind::Confirm, Some("s3"), vec![entry(1, "A")], 2);
         let before = view(&[raw(&higher), raw(&higher_stamp)]);
-        assert_eq!(ids(&before), vec![("A".to_string(), 1)]);
-        let lower = manifest(3, 0, Kind::Snapshot, Some("s0"), vec![entry(1, "C")], 2);
-        let lower_stamp = manifest(5, 3, Kind::Confirm, Some("s0"), vec![entry(1, "A")], 2);
+        assert_eq!(before.entries[0].uid, wire("A"));
+        let lower = manifest(1, 0, Kind::Snapshot, Some("s0"), vec![entry(9, "A")], 10);
+        let lower_stamp = manifest(2, 1, Kind::Confirm, Some("s0"), vec![entry(9, "A")], 10);
         let both = view(&[
             raw(&higher),
             raw(&higher_stamp),
             raw(&lower),
             raw(&lower_stamp),
         ]);
-        let low_key = raw(&lower).key;
-        let high_key = raw(&higher).key;
-        if low_key < high_key {
-            let uid_a = both
-                .entries
-                .iter()
-                .find(|entry| entry.jmap_id == "A")
-                .map(|entry| entry.uid);
-            assert_ne!(uid_a, Some(1));
-        } else {
-            let uid_c = both
-                .entries
-                .iter()
-                .find(|entry| entry.jmap_id == "C")
-                .map(|entry| entry.uid);
-            assert_ne!(uid_c, Some(1));
-        }
-    }
-
-    #[test]
-    fn synth_uid_is_used_when_the_stored_uid_is_taken() {
-        let synth_a = synth_uid("A", &std::collections::BTreeSet::new()).unwrap();
-        let snap = manifest(
-            1,
-            0,
-            Kind::Snapshot,
-            Some("s1"),
-            vec![entry(1, "X"), entry(synth_a, "Y")],
-            synth_a + 1,
-        );
-        let stamp = manifest(
-            2,
-            1,
-            Kind::Confirm,
-            Some("s1"),
-            vec![entry(1, "X"), entry(synth_a, "Y")],
-            synth_a + 1,
-        );
-        let delta = manifest(3, 0, Kind::Delta, None, vec![entry(1, "A")], 2);
-        let delta_stamp = manifest(4, 3, Kind::Confirm, Some("sA"), vec![entry(1, "A")], 2);
-        let got = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
-        let uid = got
+        let uid_a = both
             .entries
             .iter()
             .find(|entry| entry.jmap_id == "A")
             .unwrap()
             .uid;
-        let mut taken = std::collections::BTreeSet::from([1, synth_a]);
-        let expect = synth_uid("A", &taken).unwrap();
-        taken.insert(expect);
-        assert_eq!(uid, expect);
-        assert!(got.fork);
+        assert_eq!(uid_a, before.entries[0].uid);
+        assert_ne!(uid_a, 9);
+    }
+
+    #[test]
+    fn stored_uid_is_not_the_wire_uid() {
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
+        let got = view(&[raw(&snap), raw(&stamp)]);
+        assert_eq!(got.entries[0].uid, wire("A"));
+        assert_ne!(got.entries[0].uid, 1);
+    }
+
+    #[test]
+    fn a_parent_cycle_returns() {
+        let high = manifest(5, 7, Kind::Snapshot, Some("s5"), vec![entry(1, "A")], 2);
+        let mid = manifest(6, 5, Kind::Confirm, Some("s6"), vec![entry(1, "A")], 2);
+        let low = manifest(7, 6, Kind::Confirm, Some("s7"), vec![entry(1, "A")], 2);
+        let got = view(&[raw(&high), raw(&mid), raw(&low)]);
+        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
     }
 }

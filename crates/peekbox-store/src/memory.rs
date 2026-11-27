@@ -208,11 +208,13 @@ impl MemoryStore {
                 continue;
             }
             rows.push(ResumeRow {
-                key: head.key,
+                tree: head_tree(&head.key),
+                key: head.key.clone(),
                 seq: head.seq,
                 parent: head.parent,
                 kind: head.kind,
                 jmap_state: head.jmap_state,
+                written_unix: object_time(self, &head.key),
             });
         }
         sync_state(&rows)
@@ -417,6 +419,21 @@ fn reader_list(guard: &Inner, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+fn object_time(store: &MemoryStore, key: &str) -> u64 {
+    lock_inner(&store.inner)
+        .objects
+        .get(key)
+        .map_or(0, |object| object.written_unix)
+}
+
+fn head_tree(key: &str) -> String {
+    if key.split('/').any(|part| part == "mailboxes") {
+        "mailboxes".to_string()
+    } else {
+        "contacts".to_string()
+    }
+}
+
 fn reader_get(guard: &mut Inner, key: &str) -> Option<Bytes> {
     if guard.miss_once.remove(key) {
         return None;
@@ -459,11 +476,13 @@ fn mail_rows(store: &MemoryStore, account: &str) -> Result<Vec<ResumeRow>, Error
             continue;
         }
         rows.push(ResumeRow {
+            tree: format!("mail/{}", manifest.mailbox),
             key: meta.key,
             seq: manifest.seq,
             parent: manifest.parent,
             kind: manifest.kind,
             jmap_state: manifest.jmap_state,
+            written_unix: meta.written_unix,
         });
     }
     Ok(rows)
@@ -523,7 +542,10 @@ mod tests {
         let view = read_mailbox(&store, "acct", "box", None).unwrap();
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].jmap_id, "A");
-        assert_eq!(view.entries[0].uid, 1);
+        assert_eq!(
+            view.entries[0].uid,
+            crate::uid::synth_uid("A", &BTreeSet::new()).unwrap()
+        );
         assert!(!view.fork);
         let second = store
             .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
@@ -583,10 +605,9 @@ mod tests {
             .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Io);
-        assert!(read_mailbox(&store, "acct", "box", None)
-            .unwrap()
-            .entries
-            .is_empty());
+        let crashed = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(crashed.entries.len(), 1);
+        assert_eq!(crashed.entries[0].jmap_id, "A");
         assert_eq!(store.sync_state("acct").unwrap(), Resume::Empty);
         assert_eq!(store.list_manifests("acct", "box").unwrap().len(), 1);
         let ack = store
@@ -601,6 +622,121 @@ mod tests {
             Resume::State(tokens) => assert_eq!(tokens.email(), "s9"),
             other => panic!("expected tokens, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn two_mailbox_commits_are_not_a_fork() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        store.set_now(1);
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        store.set_now(2);
+        let _ = store
+            .commit_mailbox("acct", "other", &[mail("B", b"world")], &state("s2"))
+            .unwrap();
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s2"),
+            other => panic!("expected state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_mail_confirm_after_a_list_commit_is_not_a_fork() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox_list(
+                "acct",
+                &[MailboxRow {
+                    id: "in".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+                &state("s1"),
+            )
+            .unwrap();
+        store.fail_after(2);
+        let err = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s9"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bad_admin_body_is_an_error() {
+        let store = MemoryStore::new("");
+        store
+            .set_policy(Policy {
+                compact_every_commits: 100,
+                compact_every_secs: u64::MAX / 4,
+                prune_interval_secs: 1,
+                retention_secs: 100,
+                max_pin_secs: 10,
+            })
+            .unwrap();
+        store.set_now(0);
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        store.plant(&key::admin_prune_key("", "acct", "box"), b"nope");
+        let err = store.prune_manifests("acct", "box").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+        store.set_now(10);
+        let err = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn the_contact_tip_follows_the_lowest_key() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let ack = store
+            .commit_contacts(
+                "acct",
+                &[ContactIn {
+                    id: "c".to_string(),
+                    vcf: b"BEGIN:VCARD".to_vec(),
+                    json: b"{}".to_vec(),
+                }],
+                &state("s1"),
+            )
+            .unwrap();
+        let body = store.get(&ack.confirm_key).unwrap().unwrap();
+        let template: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        plant_contact(&store, &template, 3, 2);
+        plant_contact(&store, &template, 8, 1);
+        plant_contact(&store, &template, 9, 8);
+        let next = store
+            .commit_contacts(
+                "acct",
+                &[ContactIn {
+                    id: "c".to_string(),
+                    vcf: b"BEGIN:VCARD".to_vec(),
+                    json: b"{}".to_vec(),
+                }],
+                &state("s2"),
+            )
+            .unwrap();
+        let data = store.get(&next.data_key).unwrap().unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(parsed["parent"], 2);
+    }
+
+    fn plant_contact(store: &MemoryStore, template: &serde_json::Value, seq: u64, parent: u64) {
+        let mut value = template.clone();
+        value["seq"] = serde_json::Value::from(seq);
+        value["parent"] = serde_json::Value::from(parent);
+        let body = serde_json::to_vec(&value).unwrap();
+        let key = key::contact_snapshot_key("", "acct", seq, &key::hash16(&body));
+        store.plant(&key, &body);
     }
 
     #[test]
@@ -740,13 +876,11 @@ mod tests {
         let mut pin = BTreeSet::new();
         pin.insert("A".to_string());
         pin.insert("B".to_string());
-        let delta = store
-            .list_manifests("acct", "box")
-            .unwrap()
-            .into_iter()
-            .find(|key| key::parse_manifest_key(key).unwrap().seq == 3)
-            .unwrap();
-        store.hide_key(&delta);
+        for key in store.list_manifests("acct", "box").unwrap() {
+            if key::parse_manifest_key(&key).unwrap().seq >= 3 {
+                store.hide_key(&key);
+            }
+        }
         let err = read_mailbox(&store, "acct", "box", Some(&pin)).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Shrunk);
         assert!(pin.contains("A") && pin.contains("B"));

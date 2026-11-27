@@ -1,6 +1,6 @@
 //! Mailbox commit. The confirm PUT stores the entries and the sync tokens together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -128,25 +128,45 @@ pub fn mailbox(
 pub fn prune(bucket: &impl Bucket, account: &str, mailbox_name: &str) -> Result<u64, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::manifest_prefix(&prefix, account, mailbox_name))?;
-    let Classified { gens, .. } = classify(bucket, &prefix, &listed)?;
-    let Some(retained) = newest_snapshot(&gens).map(|gen| gen.seq) else {
+    let Classified { raws, gens, .. } = classify(bucket, &prefix, &listed)?;
+    let Some(snapshot) = newest_snapshot(&gens) else {
         write_admin(bucket, &prefix, account, mailbox_name, 0)?;
         return Ok(0);
     };
+    let mut ids_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for raw in &raws {
+        if let Ok(manifest) = Manifest::parse(&raw.body) {
+            ids_by_key.insert(
+                raw.key.clone(),
+                manifest
+                    .entries
+                    .iter()
+                    .map(|entry| entry.jmap_id.clone())
+                    .collect(),
+            );
+        }
+    }
+    let retained_ids = ids_by_key
+        .get(&snapshot.key)
+        .map(|ids| ids.iter().cloned().collect::<BTreeSet<_>>())
+        .unwrap_or_default();
     let records = listed
         .iter()
         .filter_map(|meta| {
             let parsed = key::parse_manifest_key(&meta.key)?;
+            let jmap_ids = ids_by_key.get(&meta.key)?.clone();
             Some(PruneRecord {
                 key: meta.key.clone(),
                 seq: parsed.seq,
                 written_unix: meta.written_unix,
+                jmap_ids,
             })
         })
         .collect::<Vec<_>>();
     let selected = select_prune(
         &records,
-        retained,
+        snapshot.seq,
+        &retained_ids,
         bucket.now(),
         bucket.policy().retention_secs,
     )?;
@@ -398,11 +418,12 @@ fn prune_interval_due(
     let Some(body) = bucket.get(&key)? else {
         return Ok(false);
     };
-    let admin: AdminBody = serde_json::from_slice(&body).unwrap_or(AdminBody {
-        last_prune_unix: 0,
-        pruned_total: 0,
-    });
+    let admin = read_admin(&body)?;
     Ok(bucket.now().saturating_sub(admin.last_prune_unix) >= bucket.policy().prune_interval_secs)
+}
+
+fn read_admin(body: &[u8]) -> Result<AdminBody, Error> {
+    serde_json::from_slice(body).map_err(|_| Error::invalid("admin"))
 }
 
 fn write_admin(
@@ -414,10 +435,7 @@ fn write_admin(
 ) -> Result<(), Error> {
     let key = key::admin_prune_key(prefix, account, mailbox_name);
     let prev = match bucket.get(&key)? {
-        Some(body) => serde_json::from_slice(&body).unwrap_or(AdminBody {
-            last_prune_unix: 0,
-            pruned_total: 0,
-        }),
+        Some(body) => read_admin(&body)?,
         None => AdminBody {
             last_prune_unix: 0,
             pruned_total: 0,

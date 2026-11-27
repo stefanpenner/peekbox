@@ -555,6 +555,51 @@ fn project_contacts(docs: &[StoredContact]) -> ContactView {
         .iter()
         .filter(|doc| doc.confirmed && doc.doc.seq >= start_seq)
         .collect();
+    let mut chain = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut tip_seq = start_seq;
+    let mut tip_rows = start.map(|doc| doc.doc.rows.clone()).unwrap_or_default();
+    if let Some(start) = start {
+        seen.insert(start.key.clone());
+        chain.push(start.key.clone());
+    }
+    let mut fork = false;
+    loop {
+        let mut kids: Vec<&&StoredContact> = confirmed
+            .iter()
+            .filter(|doc| {
+                doc.doc.parent == tip_seq
+                    && !chain.iter().any(|key| key == &doc.key)
+                    && contacts_extend(&tip_rows, &doc.doc.rows)
+            })
+            .collect();
+        kids.sort_by(|left, right| left.key.cmp(&right.key));
+        if kids.len() > 1 {
+            fork = true;
+        }
+        let Some(next) = kids.first().copied() else {
+            break;
+        };
+        if !seen.insert(next.key.clone()) {
+            fork = true;
+            break;
+        }
+        chain.push(next.key.clone());
+        tip_seq = next.doc.seq;
+        tip_rows.clone_from(&next.doc.rows);
+    }
+    if confirmed
+        .iter()
+        .any(|doc| !chain.iter().any(|key| key == &doc.key))
+    {
+        fork = true;
+    }
+    let mut seen_parent = BTreeSet::new();
+    for doc in &confirmed {
+        if !seen_parent.insert(doc.doc.parent) {
+            fork = true;
+        }
+    }
     let mut ordered = confirmed.clone();
     ordered.sort_by(|left, right| left.key.cmp(&right.key));
     let mut rows = BTreeMap::new();
@@ -563,14 +608,17 @@ fn project_contacts(docs: &[StoredContact]) -> ContactView {
             rows.entry(row.id.clone()).or_insert_with(|| row.clone());
         }
     }
-    let tip = confirmed.iter().map(|doc| doc.doc.seq).max().unwrap_or(0);
-    let fork = {
-        let mut parents = BTreeSet::new();
-        confirmed.iter().any(|doc| !parents.insert(doc.doc.parent))
-    };
-    let rows = rows.into_values().collect();
-    let seq = if start.is_some() { tip } else { 0 };
-    ContactView { seq, fork, rows }
+    ContactView {
+        seq: if chain.is_empty() { 0 } else { tip_seq },
+        fork,
+        rows: rows.into_values().collect(),
+    }
+}
+
+fn contacts_extend(parent: &[ContactRow], child: &[ContactRow]) -> bool {
+    parent
+        .iter()
+        .all(|row| child.iter().any(|other| other.id == row.id))
 }
 
 fn merge_contacts(prev: &[ContactRow], incoming: &[ContactRow]) -> Result<Vec<ContactRow>, Error> {

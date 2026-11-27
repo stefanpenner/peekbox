@@ -208,8 +208,8 @@ impl Manifest {
         if self.v != 1 || self.uidvalidity != 1 || self.uidnext < 1 || self.seq < 1 {
             return Err(Error::invalid("manifest header"));
         }
-        if self.seq == 1 && self.parent != 0 {
-            return Err(Error::invalid("root parent"));
+        if self.parent >= self.seq {
+            return Err(Error::invalid("parent seq"));
         }
         if let Some((account, mailbox)) = expect {
             if self.account != account || self.mailbox != mailbox {
@@ -349,6 +349,19 @@ fn entry_value(entry: &Entry) -> Value {
     Value::Object(map)
 }
 
+fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom("null jmap_state"));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 fn state_value(state: &JmapState) -> Value {
     let mut map = Map::new();
     map.insert(
@@ -375,7 +388,7 @@ struct RawManifest {
     mailbox: String,
     uidvalidity: u32,
     uidnext: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json_state")]
     jmap_state: Option<RawState>,
     entries: Vec<RawEntry>,
 }
@@ -461,6 +474,14 @@ mod tests {
         assert!(Manifest::parse(body).is_err());
         let extra = br#"{"account":"acct","entries":[],"extra":1,"kind":"snapshot","mailbox":"box","parent":0,"seq":1,"uidnext":1,"uidvalidity":1,"v":1}"#;
         assert!(Manifest::parse(extra).is_err());
+        let null_state = br#"{"account":"acct","entries":[],"jmap_state":null,"kind":"delta","mailbox":"box","parent":0,"seq":1,"uidnext":1,"uidvalidity":1,"v":1}"#;
+        assert!(Manifest::parse(null_state).is_err());
+        let absent = br#"{"account":"acct","entries":[],"kind":"delta","mailbox":"box","parent":0,"seq":1,"uidnext":1,"uidvalidity":1,"v":1}"#;
+        let parsed = Manifest::parse(absent).unwrap();
+        assert_eq!(parsed.kind, Kind::Delta);
+        assert!(parsed.jmap_state.is_none());
+        let high_parent = br#"{"account":"acct","entries":[],"jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","mailbox":"box","parent":7,"seq":5,"uidnext":1,"uidvalidity":1,"v":1}"#;
+        assert!(Manifest::parse(high_parent).is_err());
         assert_eq!(Kind::Delta.as_str(), "delta");
     }
 }
