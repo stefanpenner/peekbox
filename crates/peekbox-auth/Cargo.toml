@@ -1,0 +1,15 @@
+[package]
+name = "peekbox-auth"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "IMAP password and Authelia token checks for peekbox."
+
+[dependencies]
+argon2 = { version = "=0.6.0", features = ["password-hash"] }
+base64ct = { version = "=1.8.3", features = ["alloc"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+toml = "=1.2.3"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "rustls-webpki-roots"] }
+zeroize = "=1.9.2"
