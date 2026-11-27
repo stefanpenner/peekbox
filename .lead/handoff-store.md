@@ -1,12 +1,12 @@
 # peekbox-store handoff
 
-Repair commit: 68f37e3033c1ca44372e887b53d735b3c40cc1d4
+Repair commit: 9ab7eaf1d13799f67d67c316c6b24ee02fe5a5b8
 Branch: store
 Base: fe40d57
 The branch tip is the child of the repair commit. That child only adds this file.
 
 Test command: cargo test --manifest-path crates/peekbox-store/Cargo.toml --offline --all-targets
-Pass count: 41
+Pass count: 42
 
 Clippy command: cargo clippy --manifest-path crates/peekbox-store/Cargo.toml --offline --all-targets -- -D warnings -W clippy::pedantic
 Clippy result: clean
@@ -24,3 +24,5 @@ visible_view emits the union of every complete manifest. A snapshot that omits a
 select_prune keeps a key only when every jmap_id is on the retained snapshot. A null jmap_state is invalid. A parent seq at or above the manifest seq is invalid. A bad admin body is a parse error.
 
 The contact tip follows the lowest key. A confirm stamp and the next data manifest stay one chain. A later root may use parent 0 with seq above 1. The crate does not write state/{account}/pull.json.
+
+A list delta and a contact delta reject a null jmap_state. An absent field stays empty.
