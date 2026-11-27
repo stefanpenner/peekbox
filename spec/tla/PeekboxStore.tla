@@ -19,7 +19,9 @@ ASSUME Retention > MaxPin
 MaxSeq == 6
 MaxNow == 3
 MaxUid == 3
-UidSynth == 3
+\* IMAP wire uids are a function of the message only. They are not stored uids.
+Wire1 == 3
+Wire2 == 4
 Writers == {"w1", "w2"}
 Msgs == {1, 2}
 PullFile == "none"
@@ -181,29 +183,28 @@ WalkFrom ==
               multi |-> FALSE ])
   ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0, n |-> 0, multi |-> FALSE ])
 
-Src1 == { m \in ConfirmedLoaded : m.e1 # 0 }
-Src2 == { m \in ConfirmedLoaded : m.e2 # 0 }
+\* Every complete manifest stays visible. A newer snapshot does not hide it.
+Src1 == { m \in VisibleComplete : m.e1 # 0 }
+Src2 == { m \in VisibleComplete : m.e2 # 0 }
 
-Cand1 == IF Src1 = {} THEN 0 ELSE MinMan(Src1).e1
-Cand2 == IF Src2 = {} THEN 0 ELSE MinMan(Src2).e2
+\* Stored uids follow merge. The reader does not use them as wire uids.
+Store1 == IF Src1 = {} THEN 0 ELSE MinMan(Src1).e1
+Store2 == IF Src2 = {} THEN 0 ELSE MinMan(Src2).e2
 
 Wire ==
-  IF Cand1 = 0 /\ Cand2 = 0
-  THEN [ w1 |-> 0, w2 |-> 0 ]
-  ELSE IF Cand2 = 0
-  THEN [ w1 |-> Cand1, w2 |-> 0 ]
-  ELSE IF Cand1 = 0
-  THEN [ w1 |-> 0, w2 |-> Cand2 ]
-  ELSE IF MinMan(Src1) = MinMan(Src2)
-  THEN [ w1 |-> Cand1, w2 |-> Cand2 ]
-  ELSE IF KeyLt(MinMan(Src1), MinMan(Src2))
-  THEN [ w1 |-> Cand1,
-         w2 |-> IF Cand2 = Cand1 THEN UidSynth ELSE Cand2 ]
-  ELSE [ w1 |-> IF Cand1 = Cand2 THEN UidSynth ELSE Cand1,
-         w2 |-> Cand2 ]
+  [ w1 |-> IF Src1 = {} THEN 0 ELSE Wire1,
+    w2 |-> IF Src2 = {} THEN 0 ELSE Wire2 ]
 
 ShareParent ==
   \E a, b \in VisibleComplete : a # b /\ a.parent = b.parent
+
+\* A snapshot that omits an id from an older complete manifest is a fork.
+SnapOmits ==
+  \E snap, old \in VisibleComplete :
+    /\ snap.kind = "snapshot"
+    /\ KeyLt(old, snap)
+    /\ \/ (old.e1 # 0 /\ snap.e1 = 0)
+       \/ (old.e2 # 0 /\ snap.e2 = 0)
 
 AdjMismatch ==
   \E p, m \in VisibleComplete :
@@ -211,11 +212,13 @@ AdjMismatch ==
     /\ \A q \in VisibleComplete : ~ (KeyLt(p, q) /\ KeyLt(q, m))
     /\ m.parent # p.seq
 
-ForkNow == ShareParent \/ AdjMismatch \/ WalkFrom.multi
+ForkNow == ShareParent \/ AdjMismatch \/ WalkFrom.multi \/ SnapOmits
 
 View ==
   [ w1 |-> Wire.w1,
     w2 |-> Wire.w2,
+    s1 |-> Store1,
+    s2 |-> Store2,
     empty |-> Wire.w1 = 0 /\ Wire.w2 = 0,
     tip |-> WalkFrom.seq,
     multi |-> WalkFrom.multi,
@@ -292,8 +295,8 @@ Begin(w) ==
   /\ LET v == View
          hi == HighestVis
          ownOn == IF Own(w) = 1 THEN v.w1 # 0 ELSE v.w2 # 0
-         b1 == IF v.empty THEN 0 ELSE v.w1
-         b2 == IF v.empty THEN 0 ELSE v.w2
+         b1 == IF v.empty THEN 0 ELSE v.s1
+         b2 == IF v.empty THEN 0 ELSE v.s2
          neu == IF Own(w) = 1
                 THEN IF b2 = 0 THEN 1 ELSE b2 + 1
                 ELSE IF b1 = 0 THEN 1 ELSE b1 + 1
@@ -369,17 +372,22 @@ Compact ==
   /\ cm.phase = "off"
   /\ LET v == View
          hi == HighestVis
-         mx == IF v.w1 > v.w2 THEN v.w1 ELSE v.w2
+         ce1 == v.s1
+         ce2 == IF v.s2 = 0 THEN 0
+                ELSE IF v.s2 = ce1 THEN ce1 + 1 ELSE v.s2
+         mx == IF ce1 > ce2 THEN ce1 ELSE ce2
      IN /\ ~ v.empty
         /\ v.tip # 0
         /\ hi + 2 <= MaxSeq
         /\ mx + 1 <= 4
+        /\ ce1 <= MaxUid
+        /\ ce2 <= MaxUid
         /\ cm' = [cm EXCEPT
              !.phase = "open",
              !.parent = v.tip,
              !.seq = hi + 1,
-             !.e1 = v.w1,
-             !.e2 = v.w2,
+             !.e1 = ce1,
+             !.e2 = ce2,
              !.unxt = mx + 1,
              !.tok = hi + 2,
              !.written = now,
@@ -413,17 +421,25 @@ RevealCConf ==
   /\ cm' = [cm EXCEPT !.confV = TRUE]
   /\ UNCHANGED <<wr, st, ptr, now, rd, gh>>
 
-MayPrune(seq, written, stored, vis) ==
+\* Prune only when the seq is below the snapshot, the age is above
+\* retention, and every message on the manifest is also on the snapshot.
+MayPrune(seq, written, stored, vis, e1, e2) ==
   /\ HasSnap
   /\ stored
   /\ vis
   /\ seq < NewestSeq
   /\ now - written > Retention
+  /\ (e1 = 0 \/ Newest.e1 # 0)
+  /\ (e2 = 0 \/ Newest.e2 # 0)
 
-EligD(w) == MayPrune(wr.high[w] + 1, st.writtenD[w], st.dataS[w], st.dataV[w])
-EligC(w) == MayPrune(wr.high[w] + 2, st.writtenC[w], st.confS[w], st.confV[w])
-EligCS == MayPrune(cm.seq, cm.written, cm.s, cm.v)
-EligCC == MayPrune(cm.seq + 1, cm.cwritten, cm.confS, cm.confV)
+EligD(w) ==
+  MayPrune(wr.high[w] + 1, st.writtenD[w], st.dataS[w], st.dataV[w],
+           wr.e1[w], wr.e2[w])
+EligC(w) ==
+  MayPrune(wr.high[w] + 2, st.writtenC[w], st.confS[w], st.confV[w],
+           wr.e1[w], wr.e2[w])
+EligCS == MayPrune(cm.seq, cm.written, cm.s, cm.v, cm.e1, cm.e2)
+EligCC == MayPrune(cm.seq + 1, cm.cwritten, cm.confS, cm.confV, cm.e1, cm.e2)
 
 \* One prune pass deletes every selected manifest. It does not delete a blob.
 Prune ==
@@ -546,12 +562,12 @@ TypeOK ==
   /\ ptr \in {"none", "w1", "w2"}
   /\ now \in {0, MaxNow}
   /\ rd.saw \in BOOLEAN
-  /\ rd.s1 \in 0..MaxUid
-  /\ rd.s2 \in 0..MaxUid
+  /\ rd.s1 \in {0, Wire1}
+  /\ rd.s2 \in {0, Wire2}
   /\ rd.pinOn \in BOOLEAN
   /\ rd.pinT \in {0, MaxNow}
-  /\ rd.p1 \in 0..MaxUid
-  /\ rd.p2 \in 0..MaxUid
+  /\ rd.p1 \in {0, Wire1}
+  /\ rd.p2 \in {0, Wire2}
   /\ gh.serverPuts = 0
   /\ gh.blobsDeleted = 0
   /\ gh.prunedD \in [Writers -> BOOLEAN]
