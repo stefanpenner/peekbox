@@ -1,0 +1,6 @@
+name = "peekbox"
+version = "0.1.0"
+defaultTargets = ["Peekbox"]
+
+[[lean_lib]]
+name = "Peekbox"
