@@ -4,6 +4,29 @@ Version: 1. Date: 2026-11-27.
 
 `peekbox_store::view::visible_view` follows `docs/STORAGE.md`. `peekbox_store::uid::synth_uid` is the FNV-1a function in that file.
 
+## Prune selector
+
+Function: `peekbox_store::prune::select_prune`.
+
+Input records have `key`, `seq`, and `written_unix`. The other inputs are `retained_seq`, `now_unix`, and `retention_secs`.
+
+A key is selected only when both are true:
+
+- `seq` is strictly less than `retained_seq`.
+- `now_unix - written_unix` is strictly greater than `retention_secs`.
+
+The result never contains the retained snapshot. The result never contains a record with `seq` greater than or equal to `retained_seq`.
+
+Vector `spec/vectors/prune.json`. `retained_seq` is 10. `retention_secs` is 100. `now_unix` is 1000.
+
+- seq 9 at unix 800 is selected. The age is 200.
+- seq 9 at unix 950 is not selected. The age is 50.
+- seq 10 at unix 100 is not selected. It is the retained snapshot.
+- seq 11 at unix 100 is not selected. It is newer.
+- seq 1 at unix 0 is selected.
+
+Lean proves that every selected `seq` is strictly less than `retained_seq`. The theorem names `peekbox_store::prune::select_prune`.
+
 These functions are pure. Lean proves them. Rust tests load the same vectors in `spec/vectors/`. Names below are the Rust names.
 
 A range bound is a number or star. A range is a pair of bounds. Numbers are `u32`. The number 0 is a parse error. A number above `u32::MAX` is a parse error.

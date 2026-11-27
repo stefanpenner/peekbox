@@ -62,7 +62,7 @@ Logs do not contain passwords or tokens.
 
 ## IDLE
 
-`IDLE` sends `+ idling`. The server polls the pointer. The poll wait is `idle_poll_secs` in config. The default is 30. The minimum is 1. A new generation sends `EXISTS` when the count changed. The server does not send `EXPUNGE`. `DONE` ends the idle.
+`IDLE` sends `+ idling`. The server polls the pointer. The poll wait is `idle_poll_secs` in config. The default is 30. The minimum is 1. A new generation sends `EXISTS` when the count changed. The server does not send `EXPUNGE`. `DONE` ends the idle. The server ends IDLE and the session when the pin age reaches `max_pin_secs`. The default is 86400.
 
 ## Writes
 
@@ -83,7 +83,10 @@ Expose these series:
 - `peekbox_cache_hits_total` and `peekbox_cache_requests_total`.
 - `peekbox_manifest_age_seconds` as a gauge with labels `account` and `mailbox`.
 - `peekbox_manifest_fork_total` as a counter with labels `account` and `mailbox`.
+- `peekbox_manifest_count` as a gauge with labels `account` and `mailbox`.
+- `peekbox_manifest_last_prune_timestamp_seconds` as a gauge with labels `account` and `mailbox`.
+- `peekbox_manifest_pruned_total` as a counter with labels `account` and `mailbox`.
 
-The fork alert is in `docs/STORAGE.md`.
+The fork alert and the prune alerts are in `docs/STORAGE.md`.
 
 Before auth, `account` is an empty string. Error types are `parse`, `auth`, `store`, `tls`, and `protocol`.

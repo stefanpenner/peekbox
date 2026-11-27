@@ -49,7 +49,7 @@ Garage does not support conditional PUT. `If-Match` and `If-None-Match` on PUT a
 
 One PUT stores a whole object or it does not store that object. A later GET returns the whole old body, the whole new body, or a not-found.
 
-The writer sends only HEAD, GET, PUT, and LIST. The writer does not send DELETE.
+The writer sends HEAD, GET, PUT, and LIST. The writer also sends DELETE for one case. That case is in "Compact and prune". The writer never sends DELETE for a blob key.
 
 The reader sends only HEAD, GET, and LIST. The server never sends PUT or DELETE.
 
@@ -78,6 +78,7 @@ Canonical JSON has sorted object keys, no extra space, and UTF-8. Unknown fields
   "v": 1,
   "seq": 1,
   "parent": 0,
+  "kind": "snapshot",
   "account": "acct",
   "mailbox": "box",
   "uidvalidity": 1,
@@ -97,6 +98,7 @@ Canonical JSON has sorted object keys, no extra space, and UTF-8. Unknown fields
 
 Rules for a valid manifest:
 
+- `kind` is `delta`, `snapshot`, or `confirm`.
 - `seq` is greater than or equal to 1. `parent` is greater than or equal to 0. A root manifest has `parent` 0 and `seq` 1.
 - `account` and `mailbox` match the key.
 - `entries` is sorted by `uid`. Each `uid` appears once. Each `uid` is in `1..uidnext`.
@@ -128,6 +130,8 @@ The writer uses this order.
 7. PUT the pointer hint at the confirm key. A lost pointer response does not fail the commit.
 8. Release the `flock`. Return ack only after step 6 compares equal.
 
+The data manifest `kind` is `snapshot` when a compact is due. Otherwise the kind is `delta`. The confirm manifest `kind` is `confirm`. A compact is due when the count of commits since the last snapshot is greater than or equal to `compact_every_commits`, or the age of that snapshot is greater than or equal to `compact_every_secs`. The defaults are 100 commits and 86400 seconds. The first commit is a snapshot.
+
 A crash before step 6 can leave a data manifest that is not confirmed. It is not visible. The next commit LISTs it and picks a higher sequence. Do not delete the orphan.
 
 A lost PUT response is resolved with HEAD or GET. Do not send a different body to an existing manifest key.
@@ -140,7 +144,7 @@ The function is `peekbox_store::view::visible_view`.
 2. Load each object. Skip a manifest that is not valid JSON or that fails validation.
 3. Skip a manifest that is not complete. The reader never emits an entry from an incomplete manifest.
 4. A manifest with no child in the complete set is not confirmed. The reader does not use it as the visible tip.
-5. Walk from parent 0. At each step, take confirmed children that extend the current entries. Follow the lowest key. If that set has more than one child, record a fork and still follow the lowest key.
+5. Start at the newest confirmed snapshot. That object has `kind` `snapshot`, it is complete, and some complete manifest has `parent` equal to its `seq`. When several match, use the highest `seq`, then the lowest key. When no snapshot exists, start at parent 0. Then walk forward. At each step, take confirmed children that extend the current entries. Follow the lowest key. If that set has more than one child, record a fork and still follow the lowest key. Do not load manifests with `seq` lower than the start snapshot for the view.
 6. Emit every `jmap_id` from the other confirmed manifests too.
 7. The wire uid is the stored uid from the lowest-key confirmed manifest that contains that `jmap_id`, when that integer is still free. When the integer is already used, the wire uid is `peekbox_store::uid::synth_uid`.
 8. `synth_uid` is FNV-1a 32-bit with offset `2166136261` and prime `16777619`, then the high bit is set. A collision with a uid already in the view tries the hash of `jmap_id` plus one trailing NUL, then two NULs, then three. A fourth collision is `UidCollision`.
@@ -152,6 +156,36 @@ The subset property: take a set of confirmed manifests `S`. Add manifests whose 
 A new key that sorts before a key the reader already has is outside that property. TLA config `Reorder` checks it. A counterexample is a finding. Do not drop the invariant.
 
 The pointer may prefetch one GET. The choice still comes from the LIST.
+
+When a manifest GET returns not-found, LIST again. Start again at the newest confirmed snapshot. Do not emit a view from a partial walk. The new `jmap_id` set must contain the previous pin set. When it does not, return a store error and keep the pin. Do not emit a smaller set.
+
+## Compact and prune
+
+A snapshot manifest has `kind` `snapshot` and the full entry list of the view at compact time. Its `parent` is the previous tip sequence.
+
+The writer prunes after a compact, and also when `prune_interval_secs` has elapsed. The default is 86400 seconds.
+
+`retention_secs` defaults to 604800. That is 7 days. `max_pin_secs` defaults to 86400. That is 1 day. `retention_secs` must be greater than `max_pin_secs`. The server ends IDLE and the session when the pin age reaches `max_pin_secs`. A pin is shorter than the retention window. A prune cannot remove a manifest that a live pin still needs.
+
+The selector is `peekbox_store::prune::select_prune`. The input is a list of manifest records `{key, seq, written_unix}`, plus `retained_seq`, `now_unix`, and `retention_secs`. `retained_seq` is the sequence of the newest confirmed snapshot. A key is selected only when `seq` is strictly less than `retained_seq` and `now_unix - written_unix` is strictly greater than `retention_secs`. The selector does not return the retained snapshot. It does not return a newer key. The writer DELETEs only those manifest keys. The writer never DELETEs a blob, a pointer, an admin object, a mailbox-list object, or a contact object.
+
+After a prune the writer PUTs `{prefix}/admin/{account}/{mailbox}/prune.json`. The body is `{"v":1,"last_prune_unix":0,"pruned_total":0}`. The writer may replace this object. This is not a DELETE.
+
+A reader that starts at the newest snapshot still sees every `jmap_id` that was visible before the prune. Later manifests only extend the entry list. Blobs remain.
+
+Alert when the manifest count is greater than `manifest_count_alert`. The default is 10000.
+
+```text
+peekbox_manifest_count{account,mailbox} > 10000
+```
+
+Alert when the last prune is older than two prune intervals.
+
+```text
+time() - peekbox_manifest_last_prune_timestamp_seconds{account,mailbox} > 172800
+```
+
+The server reads the count from LIST. The server reads the prune time from the admin object. The server does not prune.
 
 On a fork the server adds one to `peekbox_manifest_fork_total`. Labels are `account` and `mailbox`.
 
@@ -169,7 +203,7 @@ A cache may store a manifest by its key and a blob by its hash. Loss of the cach
 
 `ReadStore` has list manifests, load manifest, head blob, get blob, and load the mailbox list.
 
-`CommitStore` has put blob, commit mailbox, commit mailbox list, and commit contacts.
+`CommitStore` has put blob, commit mailbox, commit mailbox list, commit contacts, and prune manifests. Prune calls `select_prune` and then DELETE. A test shows that a blob key is never deleted. A test shows that the server crate has no delete call.
 
 The server crate uses `ReadStore` only.
 
