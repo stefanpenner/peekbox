@@ -1,5 +1,7 @@
 //! One mailbox snapshot for a command.
 
+use std::collections::BTreeSet;
+
 use peekbox_store::view::VisibleView;
 use peekbox_store::{read_mailbox, Entry, ReadStore};
 
@@ -16,16 +18,18 @@ pub(crate) fn load_view<S: ReadStore + ?Sized>(
     store: &S,
     account: &str,
     mailbox: &str,
+    pin: Option<&BTreeSet<String>>,
 ) -> Result<VisibleView, ()> {
-    read_mailbox(store, account, mailbox, None).map_err(|_| ())
+    read_mailbox(store, account, mailbox, pin).map_err(|_| ())
 }
 
 pub(crate) fn load_mails<S: ReadStore + ?Sized>(
     store: &S,
     account: &str,
     mailbox: &str,
+    pin: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Mail>, ()> {
-    let view = load_view(store, account, mailbox)?;
+    let view = load_view(store, account, mailbox, pin)?;
     let mut mails = Vec::with_capacity(view.entries.len());
     for (index, entry) in view.entries.iter().enumerate() {
         mails.push(mail_from(store, index, entry)?);

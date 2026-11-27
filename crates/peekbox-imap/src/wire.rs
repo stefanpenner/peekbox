@@ -35,6 +35,10 @@ pub(crate) fn untagged_ok(code: Option<Code<'_>>, text: &str) -> Vec<u8> {
     status(Status::ok(None, code, text), b"* OK ok\r\n")
 }
 
+pub(crate) fn untagged_no(text: &str) -> Vec<u8> {
+    status(Status::no(None, None, text), b"* NO no\r\n")
+}
+
 pub(crate) fn untagged_bad(text: &str) -> Vec<u8> {
     status(Status::bad(None, None, text), b"* BAD command unknown\r\n")
 }

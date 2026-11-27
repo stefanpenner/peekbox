@@ -1,15 +1,16 @@
 //! One IMAP session. Each command uses one store snapshot.
 
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use imap_codec::decode::{CommandDecodeError, Decoder, IdleDoneDecodeError};
 use imap_codec::imap_types::auth::AuthMechanism;
 use imap_codec::imap_types::command::{Command, CommandBody};
-use imap_codec::imap_types::core::{Charset, IString, NString, QuotedChar, Tag};
+use imap_codec::imap_types::core::{Charset, IString, LiteralMode, NString, QuotedChar, Tag};
 use imap_codec::imap_types::extensions::namespace::Namespace;
-use imap_codec::imap_types::flag::Flag;
+use imap_codec::imap_types::flag::{Flag, FlagNameAttribute};
 use imap_codec::imap_types::mailbox::{ListMailbox, Mailbox};
 use imap_codec::imap_types::response::{Capability, Code, Data};
 use imap_codec::imap_types::status::{StatusDataItem, StatusDataItemName};
@@ -43,6 +44,8 @@ enum Step {
 struct Selected {
     account: String,
     mailbox_id: String,
+    pin: BTreeSet<String>,
+    pinned_at: Instant,
 }
 
 /// A read-only IMAP session over one store.
@@ -57,6 +60,7 @@ pub struct Session<S> {
     selected: Option<Selected>,
     last_exists: Option<u32>,
     idle_tag: Option<Tag<'static>>,
+    max_pin_secs: u64,
 }
 
 impl<S: ReadStore> Session<S> {
@@ -68,6 +72,13 @@ impl<S: ReadStore> Session<S> {
     /// An authenticated session for command tests.
     pub fn authenticated(store: S, accounts: Vec<String>) -> Self {
         Self::open(store, accounts, false, Phase::Auth)
+    }
+
+    /// Set the pin age limit in seconds.
+    ///
+    /// `IDLE` ends when the pin age reaches `max_pin_secs`.
+    pub fn set_max_pin_secs(&mut self, max_pin_secs: u64) {
+        self.max_pin_secs = max_pin_secs;
     }
 
     /// The greeting, including the capability list.
@@ -100,7 +111,13 @@ impl<S: ReadStore> Session<S> {
         if !matches!(self.phase, Phase::Idle) {
             return Vec::new();
         }
-        self.exists_result().unwrap_or_default()
+        if self.pin_expired() {
+            return self.end_for_pin();
+        }
+        match self.exists_result() {
+            Ok(bytes) => bytes,
+            Err(()) => self.idle_store_error(),
+        }
     }
 
     /// Report whether `LOGOUT` has completed.
@@ -120,6 +137,7 @@ impl<S: ReadStore> Session<S> {
             selected: None,
             last_exists: None,
             idle_tag: None,
+            max_pin_secs: 86_400,
         }
     }
 
@@ -186,12 +204,12 @@ impl<S: ReadStore> Session<S> {
                 self.buffer = buffer;
                 Step::Need
             }
-            Err(CommandDecodeError::LiteralFound { tag, length, .. }) => {
+            Err(CommandDecodeError::LiteralFound { tag, length, mode }) => {
                 let Ok(tag) = Tag::try_from(tag.as_ref().to_string()) else {
                     self.buffer = buffer;
                     return Step::Out(wire::untagged_bad("literal"));
                 };
-                self.take_literal(buffer, &tag, length)
+                self.take_literal(buffer, &tag, length, mode)
             }
             Err(CommandDecodeError::Failed) => self.fail_line(buffer),
         }
@@ -221,7 +239,13 @@ impl<S: ReadStore> Session<S> {
         }
     }
 
-    fn take_literal(&mut self, buffer: Vec<u8>, tag: &Tag<'_>, length: u32) -> Step {
+    fn take_literal(
+        &mut self,
+        buffer: Vec<u8>,
+        tag: &Tag<'_>,
+        length: u32,
+        mode: LiteralMode,
+    ) -> Step {
         let Some(at) = literal_at(&buffer, length) else {
             self.buffer = buffer;
             return Step::Out(wire::bad(tag, "literal"));
@@ -229,7 +253,10 @@ impl<S: ReadStore> Session<S> {
         let need = usize::try_from(length).unwrap_or(usize::MAX);
         let have = buffer.len().saturating_sub(at);
         let write = prefix_is_write(&buffer[..at]);
-        if have < need {
+        // A sync literal waits for `+`. A tagged reject must not eat the next command.
+        if mode == LiteralMode::Sync {
+            self.buffer = buffer[at..].to_vec();
+        } else if have < need {
             self.discard = need - have;
             self.buffer.clear();
         } else {
@@ -350,13 +377,20 @@ impl<S: ReadStore> Session<S> {
         let Some(hit) = names::find(&boxes, &asked) else {
             return wire::no(tag, None, "no mailbox");
         };
-        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id) else {
+        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id, None) else {
             return wire::no(tag, None, "store");
         };
         let count = mail::count_u32(view.entries.len());
+        let pin = view
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.clone())
+            .collect();
         self.selected = Some(Selected {
             account: hit.account.clone(),
             mailbox_id: hit.id.clone(),
+            pin,
+            pinned_at: Instant::now(),
         });
         self.last_exists = Some(count);
         select_bytes(tag, &view, count)
@@ -395,6 +429,36 @@ impl<S: ReadStore> Session<S> {
         wire::idling()
     }
 
+    fn pin_expired(&self) -> bool {
+        let Some(selected) = &self.selected else {
+            return false;
+        };
+        selected.pinned_at.elapsed() >= Duration::from_secs(self.max_pin_secs)
+    }
+
+    fn end_for_pin(&mut self) -> Vec<u8> {
+        self.clear_selected();
+        self.phase = Phase::Logout;
+        self.discard = 0;
+        self.buffer.clear();
+        wire::bye()
+    }
+
+    fn idle_store_error(&mut self) -> Vec<u8> {
+        let tag = self.idle_tag.take();
+        self.phase = Phase::Auth;
+        match tag {
+            Some(tag) => wire::no(&tag, None, "store"),
+            None => wire::untagged_no("store"),
+        }
+    }
+
+    fn pin_of(&self, account: &str, mailbox: &str) -> Option<BTreeSet<String>> {
+        let selected = self.selected.as_ref()?;
+        (selected.account == account && selected.mailbox_id == mailbox)
+            .then(|| selected.pin.clone())
+    }
+
     fn list(
         &self,
         tag: &Tag<'_>,
@@ -402,13 +466,13 @@ impl<S: ReadStore> Session<S> {
         wildcard: &ListMailbox<'_>,
         lsub: bool,
     ) -> Vec<u8> {
+        let wild = names::wildcard_text(wildcard);
+        if wild.is_empty() {
+            return finish(tag, hierarchy_root(lsub), "list");
+        }
         let Ok(boxes) = names::list_boxes(&self.store, &self.accounts) else {
             return wire::no(tag, None, "store");
         };
-        let wild = names::wildcard_text(wildcard);
-        if wild.is_empty() {
-            return wire::ok(tag, None, "list");
-        }
         // A long wildcard is rejected so the match stays bounded.
         if wild.len() > MAX_WILD {
             return wire::bad(tag, "list");
@@ -435,7 +499,8 @@ impl<S: ReadStore> Session<S> {
         let Some(hit) = names::find(&boxes, &names::mailbox_text(mailbox)) else {
             return wire::no(tag, None, "no mailbox");
         };
-        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id) else {
+        let pin = self.pin_of(&hit.account, &hit.id);
+        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id, pin.as_ref()) else {
             return wire::no(tag, None, "store");
         };
         let Ok(wire_box) = Mailbox::try_from(hit.wire.clone()) else {
@@ -462,8 +527,12 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = &self.selected else {
             return wire::bad(tag, "not selected");
         };
-        let Ok(mails) = mail::load_mails(&self.store, &selected.account, &selected.mailbox_id)
-        else {
+        let Ok(mails) = mail::load_mails(
+            &self.store,
+            &selected.account,
+            &selected.mailbox_id,
+            Some(&selected.pin),
+        ) else {
             return wire::no(tag, None, "store");
         };
         match fetch::fetch_lines(&mails, set, spec, uid) {
@@ -489,8 +558,12 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = &self.selected else {
             return wire::bad(tag, "not selected");
         };
-        let Ok(mails) = mail::load_mails(&self.store, &selected.account, &selected.mailbox_id)
-        else {
+        let Ok(mails) = mail::load_mails(
+            &self.store,
+            &selected.account,
+            &selected.mailbox_id,
+            Some(&selected.pin),
+        ) else {
             return wire::no(tag, None, "store");
         };
         finish(
@@ -504,7 +577,12 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = self.selected.clone() else {
             return Ok(Vec::new());
         };
-        let view = mail::load_view(&self.store, &selected.account, &selected.mailbox_id)?;
+        let view = mail::load_view(
+            &self.store,
+            &selected.account,
+            &selected.mailbox_id,
+            Some(&selected.pin),
+        )?;
         let count = mail::count_u32(view.entries.len());
         if self.last_exists == Some(count) {
             return Ok(Vec::new());
@@ -644,6 +722,38 @@ fn status_item(name: &StatusDataItemName, view: &VisibleView) -> Option<StatusDa
         StatusDataItemName::Unseen => Some(StatusDataItem::Unseen(unseen)),
         StatusDataItemName::Deleted => Some(StatusDataItem::Deleted(deleted)),
         StatusDataItemName::DeletedStorage => Some(StatusDataItem::DeletedStorage(0)),
+    }
+}
+
+fn hierarchy_root(lsub: bool) -> Vec<u8> {
+    let Ok(delimiter) = QuotedChar::try_from('/') else {
+        return root_fallback(lsub);
+    };
+    let Ok(mailbox) = Mailbox::try_from(String::new()) else {
+        return root_fallback(lsub);
+    };
+    let items = vec![FlagNameAttribute::Noselect];
+    let data = if lsub {
+        Data::Lsub {
+            items,
+            delimiter: Some(delimiter),
+            mailbox,
+        }
+    } else {
+        Data::List {
+            items,
+            delimiter: Some(delimiter),
+            mailbox,
+        }
+    };
+    wire::data_line(data)
+}
+
+fn root_fallback(lsub: bool) -> Vec<u8> {
+    if lsub {
+        b"* LSUB (\\Noselect) \"/\" \"\"\r\n".to_vec()
+    } else {
+        b"* LIST (\\Noselect) \"/\" \"\"\r\n".to_vec()
     }
 }
 

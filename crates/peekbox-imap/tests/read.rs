@@ -1,6 +1,10 @@
 mod common;
 
-use peekbox_store::{read_mailbox, CommitStore};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use peekbox_imap::Session;
+use peekbox_store::{read_mailbox, CommitStore, Error, MailboxList, MemoryStore, ReadStore};
 
 use common::{
     accounts, cmd, mail, must_contain, session, state, text_of, two_account_store, two_mail_store,
@@ -252,4 +256,137 @@ fn id_namespace_and_hostile_bytes() {
         let _ = imap.push(sample);
     }
     must_contain(&cmd(&mut imap, "B1 NOOP\r\n"), "B1 OK");
+}
+
+#[test]
+fn a_sync_literal_keeps_the_next_command() {
+    let mut split = session(two_mail_store());
+    cmd(&mut split, "A1 SELECT INBOX\r\n");
+    must_contain(&cmd(&mut split, "A2 SEARCH TEXT {4}\r\n"), "A2 BAD");
+    let next = cmd(&mut split, "A3 NOOP\r\n");
+    must_contain(&next, "A3 OK");
+    assert!(!next.contains("OOP"), "{next}");
+
+    let mut joined = session(two_mail_store());
+    cmd(&mut joined, "A1 SELECT INBOX\r\n");
+    let both = cmd(&mut joined, "A2 SEARCH TEXT {4}\r\nA3 NOOP\r\n");
+    must_contain(&both, "A2 BAD");
+    must_contain(&both, "A3 OK");
+}
+
+#[test]
+fn list_empty_name_returns_the_delimiter_and_the_root() {
+    let mut imap = session(two_mail_store());
+    let list = cmd(&mut imap, "A1 LIST \"\" \"\"\r\n");
+    let root = list
+        .lines()
+        .find(|line| line.starts_with("* LIST"))
+        .unwrap_or("");
+    assert!(root.contains("\\Noselect"), "{list}");
+    assert!(root.contains('/'), "{list}");
+    assert!(root.contains("\"\""), "{list}");
+    must_contain(&list, "A1 OK");
+}
+
+#[test]
+fn the_session_pins_the_mailbox_and_idle_ends_at_max_pin_secs() {
+    let mut pinned = Session::authenticated(FaultStore::shrink(two_mail_store()), one_account());
+    must_contain(&line(&mut pinned, "A1 SELECT INBOX\r\n"), "[READ-ONLY]");
+    let shrunk = line(&mut pinned, "A2 NOOP\r\n");
+    must_contain(&shrunk, "A2 NO");
+    must_contain(&shrunk, "store");
+    assert!(!shrunk.contains("EXISTS"), "{shrunk}");
+
+    let mut idle = session(two_mail_store());
+    idle.set_max_pin_secs(0);
+    cmd(&mut idle, "A1 SELECT INBOX\r\n");
+    must_contain(&cmd(&mut idle, "A2 IDLE\r\n"), "idling");
+    let poll = text_of(&idle.poll_idle());
+    must_contain(&poll, "* BYE");
+    assert!(idle.logged_out(), "{poll}");
+}
+
+#[test]
+fn a_store_error_during_idle_is_visible() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut imap = Session::authenticated(
+        FaultStore::fail(two_mail_store(), Arc::clone(&fail)),
+        one_account(),
+    );
+    line(&mut imap, "A1 SELECT INBOX\r\n");
+    must_contain(&line(&mut imap, "A2 IDLE\r\n"), "idling");
+    fail.store(true, Ordering::SeqCst);
+    let poll = text_of(&imap.poll_idle());
+    must_contain(&poll, "A2 NO");
+    must_contain(&poll, "store");
+    fail.store(false, Ordering::SeqCst);
+    must_contain(&line(&mut imap, "A3 NOOP\r\n"), "A3 OK");
+}
+
+fn one_account() -> Vec<String> {
+    vec!["acct".to_string()]
+}
+
+fn line<S: ReadStore>(session: &mut Session<S>, text: &str) -> String {
+    String::from_utf8_lossy(&session.push(text.as_bytes())).into_owned()
+}
+
+struct FaultStore {
+    inner: MemoryStore,
+    lists: AtomicUsize,
+    shrink: bool,
+    fail: Option<Arc<AtomicBool>>,
+}
+
+impl FaultStore {
+    fn shrink(inner: MemoryStore) -> Self {
+        Self {
+            inner,
+            lists: AtomicUsize::new(0),
+            shrink: true,
+            fail: None,
+        }
+    }
+
+    fn fail(inner: MemoryStore, fail: Arc<AtomicBool>) -> Self {
+        Self {
+            inner,
+            lists: AtomicUsize::new(0),
+            shrink: false,
+            fail: Some(fail),
+        }
+    }
+}
+
+impl ReadStore for FaultStore {
+    fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+        if self
+            .fail
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            return Err(Error::io("down"));
+        }
+        let seen = self.lists.fetch_add(1, Ordering::SeqCst);
+        if self.shrink && seen > 0 {
+            return Ok(Vec::new());
+        }
+        self.inner.list_manifests(account, mailbox)
+    }
+
+    fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.load_manifest(key)
+    }
+
+    fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+        self.inner.head_blob(hash)
+    }
+
+    fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.get_blob(hash)
+    }
+
+    fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, Error> {
+        self.inner.load_mailbox_list(account)
+    }
 }
