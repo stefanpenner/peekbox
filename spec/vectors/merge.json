@@ -52,5 +52,9 @@
         "size": 5
       }
     ]
+  },
+  "recent_flag": {
+    "flag": "\\Recent",
+    "error": "badFlag"
   }
 }

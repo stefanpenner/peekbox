@@ -257,6 +257,17 @@ theorem parseSet_empty : parseSet [] = none := by
 theorem parseBound_zero (cs : List Char) : parseBound ('0' :: cs) = none := by
   simp [parseBound, digitVal]
 
+theorem parseDigits_exceeds (acc : Nat) (c : Char) (d : Nat) (cs : List Char)
+    (hd : digitVal c = some d) (h : u32Max < acc * 10 + d) :
+    parseDigits acc (c :: cs) = none := by
+  unfold parseDigits
+  simp only [hd]
+  rw [ite_eq_right (by omega : ¬ acc * 10 + d ≤ u32Max)]
+
+theorem parseSet_above_u32Max :
+    parseSet ['4', '2', '9', '4', '9', '6', '7', '2', '9', '6'] = none := by
+  decide
+
 def seqUids : List Nat := [10, 20, 30]
 
 private def seqOfParsed (text : List Char) (count : Nat) : Option (List Nat) :=

@@ -51,6 +51,8 @@ File: `spec/lean/Peekbox/Seqset.lean`. Sort support: `spec/lean/Peekbox/Sort.lea
 - `resolveUids_absent` — a missing uid is left out.
 - `parseSet_empty` — the empty text is an error.
 - `parseBound_zero` — a leading zero is an error.
+- `parseDigits_exceeds` — one more digit past 4294967295 stops the parse.
+- `parseSet_above_u32Max` — the number 4294967296 is a parse error.
 - `seqset_vector` — the examples in `docs/PURE.md`.
 - `mem_insert`, `insert_pairwise`, `sortUnique_pairwise`, `mem_sortUnique` — insertion sort used by both resolve functions.
 
@@ -80,6 +82,8 @@ File: `spec/lean/Peekbox/Merge.lean`. Vector: `spec/vectors/merge.json`.
 - `merge_rejects_bad_blob` — a blob that is not 64 lowercase hex characters is an error.
 - `merge_rejects_bad_date` — a bad internaldate is an error.
 - `merge_rejects_bad_flag` — a bad flag is an error.
+- `validFlag_recent` — the flag `\Recent` is not valid.
+- `merge_rejects_recent` — a row that carries `\Recent` is a bad-flag error.
 - `merge_vector` — ids `A` and `B` from `docs/PURE.md`.
 
 ## peekbox_imap::reject::is_write

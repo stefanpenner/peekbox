@@ -14,6 +14,7 @@
     {"text": "1:", "parse": null},
     {"text": "", "parse": null},
     {"text": "1,", "parse": null},
-    {"text": "1,,2", "parse": null}
+    {"text": "1,,2", "parse": null},
+    {"text": "4294967296", "parse": null}
   ]
 }

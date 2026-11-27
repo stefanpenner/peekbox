@@ -236,6 +236,19 @@ theorem merge_rejects_bad_flag (prev : Manifest) (inc : Incoming)
     merge prev [inc] = .error .badFlag := by
   simp [merge, check, hid, hb, hd, hf]
 
+theorem validFlag_recent : validFlag recentFlag = false := by
+  decide
+
+theorem merge_rejects_recent (prev : Manifest) (inc : Incoming)
+    (hid : inc.jmapId ≠ []) (hb : validBlob inc.blob = true)
+    (hd : validDate inc.internaldate = true)
+    (hf : recentFlag ∈ inc.flags) :
+    merge prev [inc] = .error .badFlag := by
+  have hall : inc.flags.all validFlag = false := by
+    rw [List.all_eq_false]
+    exact ⟨recentFlag, hf, by simp [validFlag_recent]⟩
+  simp [merge, check, hid, hb, hd, hall]
+
 def blobH : List Char :=
   ['2', 'c', 'f', '2', '4', 'd', 'b', 'a', '5', 'f', 'b', '0', 'a', '3', '0', 'e', '2', '6', 'e', '8', '3', 'b', '2', 'a', 'c', '5', 'b', '9', 'e', '2', '9', 'e', '1', 'b', '1', '6', '1', 'e', '5', 'c', '1', 'f', 'a', '7', '4', '2', '5', 'e', '7', '3', '0', '4', '3', '3', '6', '2', '9', '3', '8', 'b', '9', '8', '2', '4']
 
