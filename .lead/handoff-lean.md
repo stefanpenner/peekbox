@@ -4,7 +4,9 @@ Branch: `lean`.
 
 Parent: `31cac2faea9beeadb512cb28f99963e67da6cd35`.
 
-Proof commit: filled when this file is committed. The tip is that commit.
+Proof commit: `05026866db07879f9e794c834fe65953e78c932c`.
+
+The branch tip is the child of that proof commit. This file records it.
 
 `/Users/stef/.elan/bin/lake build` in `spec/lean` completed successfully. The log shows no warning.
 
