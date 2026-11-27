@@ -1,11 +1,12 @@
 # peekbox-store handoff
 
-Crate commit: 6329d0dd47b896ac8e149323bc3df5a6e91546aa
+Repair commit: 68f37e3033c1ca44372e887b53d735b3c40cc1d4
 Branch: store
-The branch tip is the child of that commit. The child only adds this file.
+Base: fe40d57
+The branch tip is the child of the repair commit. That child only adds this file.
 
 Test command: cargo test --manifest-path crates/peekbox-store/Cargo.toml --offline --all-targets
-Pass count: 35
+Pass count: 41
 
 Clippy command: cargo clippy --manifest-path crates/peekbox-store/Cargo.toml --offline --all-targets -- -D warnings -W clippy::pedantic
 Clippy result: clean
@@ -16,8 +17,10 @@ Code-taste: gold for view, commit, prune, resume, merge, uid, seqmap, key, manif
 
 S3 gap: Docker Desktop did start. No Garage image is local. PEEKBOX_S3_ENDPOINT is unset. The S3 test returns before a network call.
 
-Resume reads the newest confirm or snapshot. A crash before the confirm PUT does not advance state. A second confirm with the same parent is a fork. No code writes state/{account}/pull.json.
+Resume compares a parent inside one tree. The newest written tree wins across trees.
 
-visible_view counts a fork on confirmed manifests. A confirm stamp and the next delta share a parent. That pair is not a fork.
+visible_view emits the union of every complete manifest. A snapshot that omits an older jmap_id records a fork and still emits that id. The wire uid is synth_uid of that jmap_id only.
 
-A later root may use parent 0 and seq above 1. That covers an orphan at seq 1.
+select_prune keeps a key only when every jmap_id is on the retained snapshot. A null jmap_state is invalid. A parent seq at or above the manifest seq is invalid. A bad admin body is a parse error.
+
+The contact tip follows the lowest key. A confirm stamp and the next data manifest stay one chain. A later root may use parent 0 with seq above 1. The crate does not write state/{account}/pull.json.
