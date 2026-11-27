@@ -7,7 +7,7 @@
 (* a manifest older than the newest snapshot and older than retention.     *)
 (* Reorder false: a newly visible key sorts after every visible key.       *)
 (* Reorder true: a lower key may become visible later.                     *)
-(* Synth wire uid is the constant 3. Two messages need at most one synth.  *)
+(* A stored uid is 1, 2, or 3. The wire uid is 3 or 4. They may differ.    *)
 (***************************************************************************)
 
 EXTENDS Integers, FiniteSets
@@ -187,10 +187,11 @@ WalkFrom ==
 Src1 == { m \in VisibleComplete : m.e1 # 0 }
 Src2 == { m \in VisibleComplete : m.e2 # 0 }
 
-\* Stored uids follow merge. The reader does not use them as wire uids.
+\* Stored uids follow merge. A writer may store a uid other than the synth.
 Store1 == IF Src1 = {} THEN 0 ELSE MinMan(Src1).e1
 Store2 == IF Src2 = {} THEN 0 ELSE MinMan(Src2).e2
 
+\* The view emits the synth for that message. It does not emit Store1 or Store2.
 Wire ==
   [ w1 |-> IF Src1 = {} THEN 0 ELSE Wire1,
     w2 |-> IF Src2 = {} THEN 0 ELSE Wire2 ]
@@ -468,7 +469,15 @@ Prune ==
        !.pNowCS = IF EligCS THEN now ELSE gh.pNowCS,
        !.pNowCC = IF EligCC THEN now ELSE gh.pNowCC,
        !.retAtCS = IF EligCS THEN NewestSeq ELSE gh.retAtCS,
-       !.retAtCC = IF EligCC THEN NewestSeq ELSE gh.retAtCC]
+       !.retAtCC = IF EligCC THEN NewestSeq ELSE gh.retAtCC,
+       !.cov1D = [w \in Writers |-> IF EligD(w) THEN Newest.e1 # 0 ELSE gh.cov1D[w]],
+       !.cov2D = [w \in Writers |-> IF EligD(w) THEN Newest.e2 # 0 ELSE gh.cov2D[w]],
+       !.cov1C = [w \in Writers |-> IF EligC(w) THEN Newest.e1 # 0 ELSE gh.cov1C[w]],
+       !.cov2C = [w \in Writers |-> IF EligC(w) THEN Newest.e2 # 0 ELSE gh.cov2C[w]],
+       !.cov1CS = IF EligCS THEN Newest.e1 # 0 ELSE gh.cov1CS,
+       !.cov2CS = IF EligCS THEN Newest.e2 # 0 ELSE gh.cov2CS,
+       !.cov1CC = IF EligCC THEN Newest.e1 # 0 ELSE gh.cov1CC,
+       !.cov2CC = IF EligCC THEN Newest.e2 # 0 ELSE gh.cov2CC]
   /\ UNCHANGED <<wr, ptr, now, rd>>
 
 Tick ==
@@ -582,6 +591,14 @@ TypeOK ==
   /\ gh.pNowCC \in {0, MaxNow}
   /\ gh.retAtCS \in 0..MaxSeq
   /\ gh.retAtCC \in 0..MaxSeq
+  /\ gh.cov1D \in [Writers -> BOOLEAN]
+  /\ gh.cov2D \in [Writers -> BOOLEAN]
+  /\ gh.cov1C \in [Writers -> BOOLEAN]
+  /\ gh.cov2C \in [Writers -> BOOLEAN]
+  /\ gh.cov1CS \in BOOLEAN
+  /\ gh.cov2CS \in BOOLEAN
+  /\ gh.cov1CC \in BOOLEAN
+  /\ gh.cov2CC \in BOOLEAN
 
 NoIncomplete ==
   /\ (View.w1 = 0 \/ st.blobV[1])
@@ -600,10 +617,17 @@ ChainUid ==
 
 UidValid == \A m \in StoredMans : m.uidv = 1
 
+\* Synth, not the stored uid. This fails if Wire emits Store1 or Store2.
+\* The stability lines stay. A stored uid of 1 or 2 is not Wire1 or Wire2.
 WireStable ==
-  rd.saw =>
-    /\ (rd.s1 = 0 \/ View.w1 = rd.s1)
-    /\ (rd.s2 = 0 \/ View.w2 = rd.s2)
+  /\ (View.w1 = 0 \/ View.w1 = Wire1)
+  /\ (View.w2 = 0 \/ View.w2 = Wire2)
+  /\ \A m \in VisibleComplete :
+       /\ (m.e1 = 0 \/ (View.w1 = Wire1 /\ (m.e1 = Wire1 \/ View.w1 # m.e1)))
+       /\ (m.e2 = 0 \/ (View.w2 = Wire2 /\ (m.e2 = Wire2 \/ View.w2 # m.e2)))
+  /\ rd.saw =>
+       /\ (rd.s1 = 0 \/ (View.w1 = rd.s1 /\ rd.s1 = Wire1))
+       /\ (rd.s2 = 0 \/ (View.w2 = rd.s2 /\ rd.s2 = Wire2))
 
 MsgStable ==
   rd.saw =>
@@ -619,6 +643,8 @@ BlobsKept ==
 ForkDetected ==
   (ShareParent \/ AdjMismatch) => View.fork
 
+\* cov* is the retained snapshot's message set at prune time.
+\* A pruned manifest's messages are a subset of that set.
 PruneSafe ==
   /\ \A w \in Writers :
        /\ gh.prunedD[w] =>
@@ -626,21 +652,29 @@ PruneSafe ==
             /\ ~ st.dataV[w]
             /\ gh.pNowD[w] - st.writtenD[w] > Retention
             /\ wr.high[w] + 1 < gh.retAtD[w]
+            /\ (wr.e1[w] = 0 \/ gh.cov1D[w])
+            /\ (wr.e2[w] = 0 \/ gh.cov2D[w])
        /\ gh.prunedC[w] =>
             /\ ~ st.confS[w]
             /\ ~ st.confV[w]
             /\ gh.pNowC[w] - st.writtenC[w] > Retention
             /\ wr.high[w] + 2 < gh.retAtC[w]
+            /\ (wr.e1[w] = 0 \/ gh.cov1C[w])
+            /\ (wr.e2[w] = 0 \/ gh.cov2C[w])
   /\ gh.prunedCS =>
        /\ ~ cm.s
        /\ ~ cm.v
        /\ gh.pNowCS - cm.written > Retention
        /\ cm.seq < gh.retAtCS
+       /\ (cm.e1 = 0 \/ gh.cov1CS)
+       /\ (cm.e2 = 0 \/ gh.cov2CS)
   /\ gh.prunedCC =>
        /\ ~ cm.confS
        /\ ~ cm.confV
        /\ gh.pNowCC - cm.cwritten > Retention
        /\ cm.seq + 1 < gh.retAtCC
+       /\ (cm.e1 = 0 \/ gh.cov1CC)
+       /\ (cm.e2 = 0 \/ gh.cov2CC)
 
 PinOk ==
   \/ ~ rd.pinOn
@@ -731,7 +765,15 @@ Init ==
             pNowCS |-> 0,
             pNowCC |-> 0,
             retAtCS |-> 0,
-            retAtCC |-> 0 ]
+            retAtCC |-> 0,
+            cov1D |-> [w \in Writers |-> FALSE],
+            cov2D |-> [w \in Writers |-> FALSE],
+            cov1C |-> [w \in Writers |-> FALSE],
+            cov2C |-> [w \in Writers |-> FALSE],
+            cov1CS |-> FALSE,
+            cov2CS |-> FALSE,
+            cov1CC |-> FALSE,
+            cov2CC |-> FALSE ]
 
 Spec == Init /\ [][Next]_vars
 
