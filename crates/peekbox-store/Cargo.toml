@@ -1,0 +1,16 @@
+[package]
+name = "peekbox-store"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Garage mail store for the peekbox v1 contract."
+
+[dependencies]
+bytes = "=1.12.2"
+fs4 = "=0.12.0"
+futures = "=0.3.34"
+object_store = { version = "=0.12.5", features = ["aws"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "time", "net"] }

@@ -1,0 +1,830 @@
+//! In-memory backend. It can fail a put, drop a response, hide a key, and delay a lower key.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use bytes::Bytes;
+
+use crate::bucket::{Bucket, Meta};
+use crate::catalog::{self, ContactIn, MailboxList, MailboxRow};
+use crate::commit::{self, CommitAck, MailIn};
+use crate::error::Error;
+use crate::key::{self, may_prune};
+use crate::manifest::{is_complete, JmapState, Manifest};
+use crate::policy::Policy;
+use crate::resume::{sync_state, Resume, ResumeRow};
+use crate::store::{CommitStore, ReadStore};
+
+#[derive(Clone, Debug)]
+struct Object {
+    body: Bytes,
+    written_unix: u64,
+    hidden: bool,
+}
+
+struct Inner {
+    objects: BTreeMap<String, Object>,
+    locks: BTreeSet<String>,
+    now: u64,
+    policy: Policy,
+    fail_after: Option<u32>,
+    drop_remaining: u32,
+    fail_pointer: bool,
+    hide_new: bool,
+    resolved_drops: u32,
+    miss_once: BTreeSet<String>,
+    deleted: Vec<String>,
+}
+
+/// Process-local store with fault switches.
+#[derive(Clone)]
+pub struct MemoryStore {
+    prefix: String,
+    inner: Arc<Mutex<Inner>>,
+}
+
+/// Held account lock. Drop releases it.
+pub struct AccountGuard {
+    inner: Arc<Mutex<Inner>>,
+    account: String,
+}
+
+impl Drop for AccountGuard {
+    fn drop(&mut self) {
+        let mut guard = lock_inner(&self.inner);
+        guard.locks.remove(&self.account);
+    }
+}
+
+impl MemoryStore {
+    /// Empty store. `prefix` has no leading or trailing slash.
+    #[must_use]
+    pub fn new(prefix: &str) -> Self {
+        Self {
+            prefix: prefix.trim_matches('/').to_string(),
+            inner: Arc::new(Mutex::new(Inner {
+                objects: BTreeMap::new(),
+                locks: BTreeSet::new(),
+                now: 0,
+                policy: Policy::standard(),
+                fail_after: None,
+                drop_remaining: 0,
+                fail_pointer: false,
+                hide_new: false,
+                resolved_drops: 0,
+                miss_once: BTreeSet::new(),
+                deleted: Vec::new(),
+            })),
+        }
+    }
+
+    /// Set the clock used for compact and prune.
+    pub fn set_now(&self, now: u64) {
+        lock_inner(&self.inner).now = now;
+    }
+
+    /// Replace compact and prune limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid when retention is not greater than the pin age.
+    pub fn set_policy(&self, policy: Policy) -> Result<(), Error> {
+        policy.check()?;
+        lock_inner(&self.inner).policy = policy;
+        Ok(())
+    }
+
+    /// The next `successes` puts work. The following put fails and stores nothing.
+    pub fn fail_after(&self, successes: u32) {
+        lock_inner(&self.inner).fail_after = Some(successes);
+    }
+
+    /// The next put stores the body and counts a resolved dropped response.
+    pub fn drop_next_put(&self) {
+        lock_inner(&self.inner).drop_remaining = 1;
+    }
+
+    /// Pointer puts fail and store nothing.
+    pub fn fail_pointers(&self, on: bool) {
+        lock_inner(&self.inner).fail_pointer = on;
+    }
+
+    /// New puts stay hidden from readers until [`Self::flush`].
+    pub fn hide_puts(&self, on: bool) {
+        lock_inner(&self.inner).hide_new = on;
+    }
+
+    /// Reveal every hidden key.
+    pub fn flush(&self) {
+        let mut guard = lock_inner(&self.inner);
+        for object in guard.objects.values_mut() {
+            object.hidden = false;
+        }
+        guard.hide_new = false;
+    }
+
+    /// Hide one existing key from readers.
+    pub fn hide_key(&self, key: &str) {
+        if let Some(object) = lock_inner(&self.inner).objects.get_mut(key) {
+            object.hidden = true;
+        }
+    }
+
+    /// The next reader get of `key` returns not-found. The list still returns the key.
+    pub fn miss_once(&self, key: &str) {
+        lock_inner(&self.inner).miss_once.insert(key.to_string());
+    }
+
+    /// Insert a body. A hidden-put switch applies.
+    pub fn plant(&self, key: &str, body: &[u8]) {
+        let mut guard = lock_inner(&self.inner);
+        let hidden = guard.hide_new;
+        let now = guard.now;
+        guard.objects.insert(
+            key.to_string(),
+            Object {
+                body: Bytes::copy_from_slice(body),
+                written_unix: now,
+                hidden,
+            },
+        );
+    }
+
+    /// How many dropped put responses were resolved.
+    #[must_use]
+    pub fn resolved_drops(&self) -> u32 {
+        lock_inner(&self.inner).resolved_drops
+    }
+
+    /// Keys deleted by prune.
+    #[must_use]
+    pub fn deleted_keys(&self) -> Vec<String> {
+        lock_inner(&self.inner).deleted.clone()
+    }
+
+    /// Every stored key.
+    #[must_use]
+    pub fn object_keys(&self) -> Vec<String> {
+        lock_inner(&self.inner).objects.keys().cloned().collect()
+    }
+
+    /// Reader-visible keys in list order.
+    #[must_use]
+    pub fn reader_keys(&self) -> Vec<String> {
+        lock_inner(&self.inner)
+            .objects
+            .iter()
+            .filter(|(_key, object)| !object.hidden)
+            .map(|(key, _object)| key.clone())
+            .collect()
+    }
+
+    /// Hold the account lock until the guard is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns lock-busy when this account is already held.
+    pub fn hold(&self, account: &str) -> Result<AccountGuard, Error> {
+        let mut guard = lock_inner(&self.inner);
+        if !guard.locks.insert(account.to_string()) {
+            return Err(Error::lock_busy(account));
+        }
+        drop(guard);
+        Ok(AccountGuard {
+            inner: Arc::clone(&self.inner),
+            account: account.to_string(),
+        })
+    }
+
+    /// Resume tokens for one account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an io error when a manifest cannot be read.
+    pub fn sync_state(&self, account: &str) -> Result<Resume, Error> {
+        let mut rows = mail_rows(self, account)?;
+        for head in catalog::resume_heads(self, &self.prefix, account)? {
+            if !head.complete {
+                continue;
+            }
+            rows.push(ResumeRow {
+                key: head.key,
+                seq: head.seq,
+                parent: head.parent,
+                kind: head.kind,
+                jmap_state: head.jmap_state,
+            });
+        }
+        sync_state(&rows)
+    }
+}
+
+impl ReadStore for MemoryStore {
+    fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+        let prefix = key::manifest_prefix(&self.prefix, account, mailbox);
+        Ok(reader_list(&lock_inner(&self.inner), &prefix))
+    }
+
+    fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(reader_get(&mut lock_inner(&self.inner), key).map(|body| body.to_vec()))
+    }
+
+    fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+        let key = key::blob_key(&self.prefix, hash);
+        Ok(reader_get(&mut lock_inner(&self.inner), &key).map(|body| body.len() as u64))
+    }
+
+    fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        let key = key::blob_key(&self.prefix, hash);
+        Ok(reader_get(&mut lock_inner(&self.inner), &key).map(|body| body.to_vec()))
+    }
+
+    fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, Error> {
+        catalog::load_mailbox_list(self, account)
+    }
+}
+
+impl CommitStore for MemoryStore {
+    fn put_blob(&self, bytes: &[u8]) -> Result<String, Error> {
+        let hash = key::sha256_hex(bytes);
+        let object_key = key::blob_key(&self.prefix, &hash);
+        let size = u64::try_from(bytes.len()).map_err(|_| Error::invalid("blob size"))?;
+        match self.head(&object_key)? {
+            Some(found) if found != size => return Err(Error::conflict("blob size differs")),
+            Some(_) => {}
+            None => self.put(&object_key, bytes, false)?,
+        }
+        Ok(hash)
+    }
+
+    fn commit_mailbox(
+        &self,
+        account: &str,
+        mailbox: &str,
+        incoming: &[MailIn],
+        state: &JmapState,
+    ) -> Result<CommitAck, Error> {
+        let _guard = self.hold(account)?;
+        commit::mailbox(self, account, mailbox, incoming, state)
+    }
+
+    fn commit_mailbox_list(
+        &self,
+        account: &str,
+        rows: &[MailboxRow],
+        state: &JmapState,
+    ) -> Result<CommitAck, Error> {
+        let _guard = self.hold(account)?;
+        catalog::commit_mailbox_list(self, account, rows, state)
+    }
+
+    fn commit_contacts(
+        &self,
+        account: &str,
+        rows: &[ContactIn],
+        state: &JmapState,
+    ) -> Result<CommitAck, Error> {
+        let _guard = self.hold(account)?;
+        catalog::commit_contacts(self, account, rows, state)
+    }
+
+    fn prune_manifests(&self, account: &str, mailbox: &str) -> Result<u64, Error> {
+        let _guard = self.hold(account)?;
+        commit::prune(self, account, mailbox)
+    }
+}
+
+impl Bucket for MemoryStore {
+    fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    fn list_meta(&self, prefix: &str) -> Result<Vec<Meta>, Error> {
+        let guard = lock_inner(&self.inner);
+        Ok(guard
+            .objects
+            .iter()
+            .filter(|(key, _object)| under(prefix, key))
+            .map(|(key, object)| Meta {
+                key: key.clone(),
+                written_unix: object.written_unix,
+            })
+            .collect())
+    }
+
+    fn get(&self, key: &str) -> Result<Option<Bytes>, Error> {
+        Ok(lock_inner(&self.inner)
+            .objects
+            .get(key)
+            .map(|object| object.body.clone()))
+    }
+
+    fn head(&self, key: &str) -> Result<Option<u64>, Error> {
+        Ok(lock_inner(&self.inner)
+            .objects
+            .get(key)
+            .map(|object| object.body.len() as u64))
+    }
+
+    fn put(&self, key: &str, body: &[u8], replace: bool) -> Result<(), Error> {
+        if key.contains("pull.json") || key.contains("/state/") {
+            return Err(Error::invalid("pull state file"));
+        }
+        let mut guard = lock_inner(&self.inner);
+        if guard.fail_pointer && is_pointer_key(key) {
+            return Err(Error::io("pointer put failed"));
+        }
+        if let Some(left) = guard.fail_after {
+            if left == 0 {
+                guard.fail_after = None;
+                return Err(Error::io("put failed"));
+            }
+            guard.fail_after = Some(left - 1);
+        }
+        if let Some(old) = guard.objects.get(key) {
+            if old.body.as_ref() != body && !replace {
+                return Err(Error::conflict("object body differs"));
+            }
+        }
+        let hidden = guard.hide_new;
+        let now = guard.now;
+        guard.objects.insert(
+            key.to_string(),
+            Object {
+                body: Bytes::copy_from_slice(body),
+                written_unix: now,
+                hidden,
+            },
+        );
+        if guard.drop_remaining > 0 {
+            guard.drop_remaining -= 1;
+            guard.resolved_drops += 1;
+            let stored = guard
+                .objects
+                .get(key)
+                .map(|object| object.body.clone())
+                .unwrap_or_default();
+            if stored.as_ref() != body {
+                return Err(Error::conflict("lost put body"));
+            }
+        }
+        Ok(())
+    }
+
+    fn delete_manifest(&self, key: &str) -> Result<(), Error> {
+        if !may_prune(key) {
+            return Err(Error::invalid("refuse delete"));
+        }
+        let mut guard = lock_inner(&self.inner);
+        guard.objects.remove(key);
+        guard.deleted.push(key.to_string());
+        Ok(())
+    }
+
+    fn now(&self) -> u64 {
+        lock_inner(&self.inner).now
+    }
+
+    fn policy(&self) -> Policy {
+        lock_inner(&self.inner).policy.clone()
+    }
+}
+
+fn lock_inner(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn under(prefix: &str, key: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    key.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn is_pointer_key(key: &str) -> bool {
+    key.split('/').any(|part| part == "pointers") || key.rsplit('/').next() == Some("pointer")
+}
+
+fn reader_list(guard: &Inner, prefix: &str) -> Vec<String> {
+    guard
+        .objects
+        .iter()
+        .filter(|(key, object)| !object.hidden && under(prefix, key))
+        .map(|(key, _object)| key.clone())
+        .collect()
+}
+
+fn reader_get(guard: &mut Inner, key: &str) -> Option<Bytes> {
+    if guard.miss_once.remove(key) {
+        return None;
+    }
+    let object = guard.objects.get(key)?;
+    if object.hidden {
+        return None;
+    }
+    Some(object.body.clone())
+}
+
+fn mail_rows(store: &MemoryStore, account: &str) -> Result<Vec<ResumeRow>, Error> {
+    let prefix = key::account_manifest_prefix(&store.prefix, account);
+    let metas = store.list_meta(&prefix)?;
+    let mut rows = Vec::new();
+    for meta in metas {
+        let Some(body) = store.get(&meta.key)? else {
+            continue;
+        };
+        let Ok(manifest) = Manifest::parse(&body) else {
+            continue;
+        };
+        let Some(parsed) = key::parse_manifest_key(&meta.key) else {
+            continue;
+        };
+        if parsed.seq != manifest.seq || !key::sha256_hex(&body).starts_with(parsed.hash16) {
+            continue;
+        }
+        let mut sizes = BTreeMap::new();
+        let mut complete = true;
+        for entry in &manifest.entries {
+            let found = store.head(&key::blob_key(&store.prefix, &entry.blob))?;
+            if found != Some(entry.size) {
+                complete = false;
+                break;
+            }
+            sizes.insert(entry.blob.clone(), entry.size);
+        }
+        if !complete || !is_complete(&manifest, &sizes) {
+            continue;
+        }
+        rows.push(ResumeRow {
+            key: meta.key,
+            seq: manifest.seq,
+            parent: manifest.parent,
+            kind: manifest.kind,
+            jmap_state: manifest.jmap_state,
+        });
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::MemoryStore;
+    use crate::bucket::Bucket;
+    use crate::catalog::{ContactIn, MailboxRole, MailboxRow};
+    use crate::commit::MailIn;
+    use crate::error::ErrorKind;
+    use crate::key::{self, may_prune};
+    use crate::manifest::{JmapState, Kind, Manifest};
+    use crate::policy::Policy;
+    use crate::resume::Resume;
+    use crate::store::{read_mailbox, CommitStore, ReadStore};
+
+    fn has_bytes(body: &[u8], needle: &[u8]) -> bool {
+        body.windows(needle.len()).any(|window| window == needle)
+    }
+
+    fn state(email: &str) -> JmapState {
+        JmapState::new(email, "m1", "c1", "a1").unwrap()
+    }
+
+    fn mail(id: &str, body: &[u8]) -> MailIn {
+        MailIn {
+            jmap_id: id.to_string(),
+            flags: vec!["\\Seen".to_string()],
+            internaldate: "2026-11-27T00:00:00Z".to_string(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn wide_policy() -> Policy {
+        Policy {
+            compact_every_commits: 100,
+            compact_every_secs: u64::MAX / 4,
+            prune_interval_secs: u64::MAX / 4,
+            retention_secs: 100,
+            max_pin_secs: 10,
+        }
+    }
+
+    #[test]
+    fn first_commit_is_a_snapshot_and_the_next_is_a_delta() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let ack = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        assert_eq!(ack.kind, Kind::Snapshot);
+        assert!(!ack.fork);
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "A");
+        assert_eq!(view.entries[0].uid, 1);
+        assert!(!view.fork);
+        let second = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap();
+        assert_eq!(second.kind, Kind::Delta);
+        let data = store.load_manifest(&second.data_key).unwrap().unwrap();
+        let manifest = Manifest::parse(&data).unwrap();
+        assert_eq!(manifest.kind, Kind::Delta);
+        assert!(manifest.jmap_state.is_none());
+        assert!(!has_bytes(&data, b"jmap_state"));
+        let confirm = store.load_manifest(&second.confirm_key).unwrap().unwrap();
+        let parsed = Manifest::parse(&confirm).unwrap();
+        assert_eq!(parsed.kind, Kind::Confirm);
+        assert_eq!(parsed.jmap_state.unwrap().email(), "s2");
+        assert!(has_bytes(&confirm, b"jmap_state"));
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s2"),
+            other => panic!("expected tokens, got {other:?}"),
+        }
+        assert!(store
+            .object_keys()
+            .iter()
+            .all(|key| !key.contains("pull.json") && !key.contains("/state/")));
+    }
+
+    #[test]
+    fn a_second_confirm_with_the_same_parent_is_a_fork() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let ack = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let original = store.get(&ack.confirm_key).unwrap().unwrap();
+        let mut confirm = Manifest::parse(&original).unwrap();
+        confirm.seq = ack.confirm_seq + 1;
+        confirm.jmap_state = Some(state("s3"));
+        let body = confirm.canonical().unwrap();
+        let key = key::manifest_key("", "acct", "box", confirm.seq, &key::hash16(&body));
+        store.plant(&key, &body);
+        assert_eq!(store.get(&ack.confirm_key).unwrap().unwrap(), original);
+        assert_ne!(key, ack.confirm_key);
+        assert_eq!(store.sync_state("acct").unwrap(), Resume::Fork);
+        let err = Bucket::put(&store, &ack.confirm_key, b"{}", false).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert!(store
+            .object_keys()
+            .iter()
+            .all(|key| !key.contains("pull.json")));
+    }
+
+    #[test]
+    fn crash_before_confirm_does_not_advance_state() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        store.fail_after(2);
+        let err = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert!(read_mailbox(&store, "acct", "box", None)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert_eq!(store.sync_state("acct").unwrap(), Resume::Empty);
+        assert_eq!(store.list_manifests("acct", "box").unwrap().len(), 1);
+        let ack = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s9"))
+            .unwrap();
+        assert!(ack.data_seq > 1);
+        assert_eq!(ack.kind, Kind::Snapshot);
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "A");
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s9"),
+            other => panic!("expected tokens, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn faults_cover_fail_drop_hide_and_reorder() {
+        let store = MemoryStore::new("");
+        store.fail_after(0);
+        assert!(store.put_blob(b"hello").is_err());
+        assert!(store.object_keys().is_empty());
+
+        store.drop_next_put();
+        let hash = store.put_blob(b"hello").unwrap();
+        assert_eq!(store.resolved_drops(), 1);
+        assert_eq!(store.get_blob(&hash).unwrap().unwrap(), b"hello");
+
+        store.hide_puts(true);
+        let hidden = store.put_blob(b"world").unwrap();
+        assert!(store.get_blob(&hidden).unwrap().is_none());
+        store.flush();
+        assert_eq!(store.get_blob(&hidden).unwrap().unwrap(), b"world");
+
+        store.plant("b-higher", b"H");
+        store.hide_puts(true);
+        store.plant("a-lower", b"L");
+        assert_eq!(
+            store.reader_keys(),
+            vec![
+                "b-higher".to_string(),
+                key::blob_key("", &hash),
+                key::blob_key("", &hidden)
+            ]
+        );
+        store.flush();
+        let keys = store.reader_keys();
+        let low = keys.iter().position(|key| key == "a-lower").unwrap();
+        let high = keys.iter().position(|key| key == "b-higher").unwrap();
+        assert!(low < high);
+    }
+
+    #[test]
+    fn pointer_loss_and_lock_and_size_do_not_break_the_rules() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        store.fail_pointers(true);
+        let ack = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        assert!(store
+            .get(&key::pointer_key("", "acct", "box"))
+            .unwrap()
+            .is_none());
+        assert!(store.get(&ack.confirm_key).unwrap().is_some());
+
+        let guard = store.hold("acct").unwrap();
+        let err = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::LockBusy);
+        drop(guard);
+
+        let hash = key::sha256_hex(b"hello");
+        store.plant(&key::blob_key("", &hash), b"xxxx");
+        let err = store
+            .commit_mailbox("other", "box", &[mail("A", b"hello")], &state("s3"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert_eq!(
+            store.get(&key::blob_key("", &hash)).unwrap().unwrap().len(),
+            4
+        );
+    }
+
+    #[test]
+    fn prune_never_deletes_a_blob_and_keeps_the_view() {
+        let store = MemoryStore::new("");
+        store
+            .set_policy(Policy {
+                compact_every_commits: 100,
+                compact_every_secs: 1,
+                prune_interval_secs: u64::MAX / 4,
+                retention_secs: 10,
+                max_pin_secs: 1,
+            })
+            .unwrap();
+        store.set_now(0);
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let hash = key::sha256_hex(b"hello");
+        store.set_now(11);
+        let ack = store
+            .commit_mailbox(
+                "acct",
+                "box",
+                &[mail("A", b"hello"), mail("B", b"world")],
+                &state("s2"),
+            )
+            .unwrap();
+        assert_eq!(ack.kind, Kind::Snapshot);
+        assert!(store.get_blob(&hash).unwrap().is_some());
+        let deleted = store.deleted_keys();
+        assert!(!deleted.is_empty());
+        assert!(deleted.iter().all(|key| may_prune(key)));
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        let mut ids: Vec<_> = view
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["A", "B"]);
+        let blob = key::blob_key("", &hash);
+        let err = Bucket::delete_manifest(&store, &blob).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+        assert!(store.get_blob(&hash).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_missing_get_lists_again_and_a_smaller_set_keeps_the_pin() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let first = store.list_manifests("acct", "box").unwrap();
+        store.miss_once(&first[0]);
+        assert_eq!(
+            read_mailbox(&store, "acct", "box", None)
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap();
+        let mut pin = BTreeSet::new();
+        pin.insert("A".to_string());
+        pin.insert("B".to_string());
+        let delta = store
+            .list_manifests("acct", "box")
+            .unwrap()
+            .into_iter()
+            .find(|key| key::parse_manifest_key(key).unwrap().seq == 3)
+            .unwrap();
+        store.hide_key(&delta);
+        let err = read_mailbox(&store, "acct", "box", Some(&pin)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Shrunk);
+        assert!(pin.contains("A") && pin.contains("B"));
+    }
+
+    #[test]
+    fn mailbox_list_and_contacts_round_trip() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let rows = [MailboxRow {
+            id: "in".to_string(),
+            name: "Inbox".to_string(),
+            role: Some(MailboxRole::Inbox),
+        }];
+        let _ = store
+            .commit_mailbox_list("acct", &rows, &state("s1"))
+            .unwrap();
+        let loaded = store.load_mailbox_list("acct").unwrap();
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(loaded.rows[0].role, Some(MailboxRole::Inbox));
+        let extra = [
+            rows[0].clone(),
+            MailboxRow {
+                id: "sent".to_string(),
+                name: "Sent".to_string(),
+                role: None,
+            },
+        ];
+        let _ = store
+            .commit_mailbox_list("acct", &extra, &state("s2"))
+            .unwrap();
+        assert_eq!(store.load_mailbox_list("acct").unwrap().rows.len(), 2);
+        let bad = [MailboxRow {
+            id: "x".to_string(),
+            name: "a/b".to_string(),
+            role: None,
+        }];
+        assert!(store
+            .commit_mailbox_list("acct", &bad, &state("s3"))
+            .is_err());
+
+        let _ = store
+            .commit_contacts(
+                "acct",
+                &[ContactIn {
+                    id: "c".to_string(),
+                    vcf: b"BEGIN:VCARD".to_vec(),
+                    json: b"{}".to_vec(),
+                }],
+                &state("s4"),
+            )
+            .unwrap();
+        let hash = key::sha256_hex(b"BEGIN:VCARD");
+        assert!(store
+            .object_keys()
+            .iter()
+            .any(|key| key == &key::contact_blob_key("", "acct", &hash)));
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s5"))
+            .unwrap();
+        assert!(store
+            .object_keys()
+            .iter()
+            .any(|key| key == &key::contact_blob_key("", "acct", &hash)));
+    }
+
+    #[test]
+    fn server_reader_has_no_delete_call() {
+        let src = include_str!("store.rs");
+        let start = src.find("pub trait ReadStore").expect("read trait");
+        let end = src.find("pub trait CommitStore").expect("commit trait");
+        let read = &src[start..end];
+        assert!(!read.contains("delete"));
+        assert!(!read.contains("fn put"));
+        assert!(!read.contains("fn commit"));
+        assert!(!read.contains("fn prune"));
+        accepts_reader(&MemoryStore::new(""));
+    }
+
+    fn accepts_reader(_: &dyn ReadStore) {}
+}
