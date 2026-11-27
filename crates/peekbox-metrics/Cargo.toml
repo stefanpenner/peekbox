@@ -1,0 +1,9 @@
+[package]
+name = "peekbox-metrics"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Prometheus series for the peekbox IMAP server."
+
+[dependencies]
+prometheus-client = "=0.26.0"
