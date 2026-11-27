@@ -923,6 +923,19 @@ fn file_of(key: &str) -> Option<SeqFile<'_>> {
     key.rsplit('/').next().and_then(key::parse_seq_file)
 }
 
+fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom("null jmap_state"));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawList {
@@ -932,7 +945,7 @@ struct RawList {
     kind: String,
     account: String,
     uidvalidity: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json_state")]
     jmap_state: Option<RawState>,
     rows: Vec<RawRow>,
 }
@@ -953,7 +966,7 @@ struct RawContact {
     parent: u64,
     kind: String,
     account: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json_state")]
     jmap_state: Option<RawState>,
     entries: Vec<RawContactRow>,
 }
@@ -977,4 +990,22 @@ struct RawState {
     contact_card: String,
     #[serde(rename = "AddressBook")]
     address_book: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_contact, parse_list};
+
+    #[test]
+    fn a_null_jmap_state_on_a_delta_is_invalid() {
+        let list = br#"{"account":"acct","jmap_state":null,"kind":"delta","parent":0,"rows":[],"seq":1,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(list).is_err());
+        let contacts = br#"{"account":"acct","entries":[],"jmap_state":null,"kind":"delta","parent":0,"seq":1,"v":1}"#;
+        assert!(parse_contact(contacts).is_err());
+        let list_absent = br#"{"account":"acct","kind":"delta","parent":0,"rows":[],"seq":1,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(list_absent).unwrap().jmap_state.is_none());
+        let contact_absent =
+            br#"{"account":"acct","entries":[],"kind":"delta","parent":0,"seq":1,"v":1}"#;
+        assert!(parse_contact(contact_absent).unwrap().jmap_state.is_none());
+    }
 }
