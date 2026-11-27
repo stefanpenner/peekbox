@@ -24,8 +24,8 @@ jhoard addendum 2 picks the highest manifest number. Peekbox does not. Peekbox o
 | C2 | IMAP server scope with tests first | FAIL | spec only: `docs/IMAP.md`. No server. |
 | C3 | Prometheus metrics, including manifest count, last prune time, and pruned total | FAIL | names are in `docs/IMAP.md`. No endpoint. |
 | C4 | Unit, S3, transcript, client, crash tests | FAIL | no tests |
-| C5 | TLA+ TLC with Compact, Prune, and StateNeverAheadOfData | FAIL | no spec |
-| C6 | Lean 4, no `sorry`, vectors tied to Rust, prune selector proof | FAIL | no project |
+| C5 | TLA+ TLC with Compact, Prune, and StateNeverAheadOfData | FAIL | Tip `c56bee3` on branch `tla`. Prefix stops at `WireStable`: 92124 states, 25592 distinct, depth 12. Reorder stops at `WireStable`: 73646 states, 17235 distinct, depth 11. Invariants were not weakened. The reader rule is changed. TLC must be run again. |
+| C6 | Lean 4, no `sorry`, vectors tied to Rust, prune selector proof | FAIL | `lake build` 22 jobs on tip `a7a91c8`. Review GO in `.lead/reviews/lean-tip-2.md`. No `sorry`. Rust tests do not load `spec/vectors` yet. |
 | C7 | cargo-fuzz, 30 min, no crash | FAIL | no targets |
 | C8 | code-review GO, code-taste no fail, hostile-input | FAIL | no tip |
 | C9 | fmt, pedantic clippy, no unsafe | FAIL | no crate |
@@ -40,9 +40,9 @@ Test count: 0. Fuzz time: none. TLC states: none. Lean theorems: none. Bugs foun
 
 | Id | Author | Owns | Status |
 | --- | --- | --- | --- |
-| T1 | store `01a21dba-2eb9-7fc2-b45e-b33f861c1000` | `crates/peekbox-store/**` only | running |
+| T1 | store `01a21dba-2eb9-7fc2-b45e-b33f861c1000` | `crates/peekbox-store/**` only | NO-GO `8d580f8`, repair |
 | T2 | tla `01a21dba-2eb9-7fc2-b45e-b34c46055c6b` | `spec/tla/**` only | running |
-| T3 | lean `01a21dba-2eb9-7fc2-b45e-b35e19f7a246` | `spec/lean/**`, `spec/vectors/**`, `spec/ALIGNMENT.md` | running |
+| T3 | lean `01a21dba-2eb9-7fc2-b45e-b35e19f7a246` | `spec/lean/**`, `spec/vectors/**`, `spec/ALIGNMENT.md` | landed `a7a91c8` |
 | T4 | imap | `crates/peekbox-imap/**` | after T1 lands |
 | T5 | auth | `crates/peekbox-auth/**` | after T1 lands |
 | T6 | metrics | `crates/peekbox-metrics/**` | after T1 lands |
@@ -65,3 +65,5 @@ Land is `git merge --ff-only` by a non-author. If master moves, the author rebas
 - Wave 1 is running. T1 store `01a21dba-2eb9-7fc2-b45e-b33f861c1000`. T2 tla `01a21dba-2eb9-7fc2-b45e-b34c46055c6b`. T3 lean `01a21dba-2eb9-7fc2-b45e-b35e19f7a246`.
 - ACK-2. Addendum 2 is in the storage contract and in the jhoard contract file. C12 is added. T1, T2, and T3 are steered. They do not start over.
 - ACK-3. JMAP tokens are on the confirm manifest. There is no `pull.json`. C13 is added. The jhoard contract file matches. T1, T2, and T3 are steered. They do not start over.
+- T3 tip `a7a91c8` is GO. `lake build` completed 22 jobs. `git merge --ff-only lean` landed it on `master`. C6 stays FAIL until Rust loads the vectors. The store branch must rebase before its land.
+- T1 tip `8d580f8` is NO-GO. 35 tests passed. The review is `.lead/reviews/store-tip.md`. The tip stays in `.lead/archive/store-8d580f8.md`. The same author repairs. C1 and C13 stay FAIL.

@@ -31,12 +31,15 @@ Function: `peekbox_store::prune::select_prune`.
 
 Input records have `key`, `seq`, and `written_unix`. The other inputs are `retained_seq`, `now_unix`, and `retention_secs`.
 
-A key is selected only when both are true:
+A key is selected only when all three are true:
 
 - `seq` is strictly less than `retained_seq`.
 - `now_unix - written_unix` is strictly greater than `retention_secs`.
+- Every `jmap_id` on the record is also on the retained snapshot.
 
-The result never contains the retained snapshot. The result never contains a record with `seq` greater than or equal to `retained_seq`.
+The result never contains the retained snapshot. The result never contains a record with `seq` greater than or equal to `retained_seq`. The result never contains a record that holds a `jmap_id` the snapshot lacks.
+
+The IMAP wire uid is `synth_uid(jmap_id)`. Lean already proves that the same id gives the same uid. The stored `uid` from `merge` is a different number.
 
 Vector `spec/vectors/prune.json`. `retained_seq` is 10. `retention_secs` is 100. `now_unix` is 1000.
 
@@ -44,7 +47,8 @@ Vector `spec/vectors/prune.json`. `retained_seq` is 10. `retention_secs` is 100.
 - seq 9 at unix 950 is not selected. The age is 50.
 - seq 10 at unix 100 is not selected. It is the retained snapshot.
 - seq 11 at unix 100 is not selected. It is newer.
-- seq 1 at unix 0 is selected.
+- seq 1 at unix 0 is selected when its `jmap_id` set is inside the snapshot.
+- seq 1 at unix 0 is not selected when it holds a `jmap_id` the snapshot lacks.
 
 Lean proves that every selected `seq` is strictly less than `retained_seq`. The theorem names `peekbox_store::prune::select_prune`.
 
