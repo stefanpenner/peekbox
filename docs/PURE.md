@@ -4,6 +4,27 @@ Version: 1. Date: 2026-11-27.
 
 `peekbox_store::view::visible_view` follows `docs/STORAGE.md`. `peekbox_store::uid::synth_uid` is the FNV-1a function in that file.
 
+## Sync state
+
+Function: `peekbox_store::resume::sync_state`.
+
+The input is the complete confirm manifests and the confirmed snapshots for one account. The rule is in `docs/STORAGE.md` under "Sync state".
+
+- An empty input returns none.
+- Two candidates with the same `parent` return a fork. The function does not return a token.
+- Otherwise it returns the `jmap_state` of the highest `seq`, then the lowest key.
+- A returned confirm has its parent in the input. The parent `seq` is strictly less than the confirm `seq`.
+
+Vector `spec/vectors/resume.json`:
+
+- Confirm seq 2, parent 1, key `b`, tokens `Email` `s2`, `Mailbox` `m1`, `ContactCard` `c1`, `AddressBook` `a1`. Parent seq 1 is present.
+- Snapshot seq 4, parent 2, key `d`, tokens `Email` `s4`, and the other three tokens `m1`, `c1`, `a1`. It has a child.
+- The result tokens have `Email` `s4`.
+- A second confirm seq 3, parent 1, key `c` makes a fork. The result is a fork.
+- Input with only a delta returns none.
+
+Lean proves that a returned confirm has `parent_seq < seq`, and that a fork is not turned into a token.
+
 ## Prune selector
 
 Function: `peekbox_store::prune::select_prune`.

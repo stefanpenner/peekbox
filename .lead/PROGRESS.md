@@ -1,5 +1,6 @@
 ACK
 ACK-2
+ACK-3
 
 # peekbox
 
@@ -11,6 +12,8 @@ Addendum 1 is in force. Garage has no conditional PUT. One pull process holds `f
 
 Addendum 2 is in force. The writer compacts a full snapshot and prunes old manifests. The server stays read-only. Blobs are never deleted.
 
+Addendum 3 is in force. JMAP tokens live on the confirm manifest. A snapshot carries the same tokens. There is no `pull.json`.
+
 jhoard addendum 2 picks the highest manifest number. Peekbox does not. Peekbox owns that choice.
 
 ## Checks
@@ -21,7 +24,7 @@ jhoard addendum 2 picks the highest manifest number. Peekbox does not. Peekbox o
 | C2 | IMAP server scope with tests first | FAIL | spec only: `docs/IMAP.md`. No server. |
 | C3 | Prometheus metrics, including manifest count, last prune time, and pruned total | FAIL | names are in `docs/IMAP.md`. No endpoint. |
 | C4 | Unit, S3, transcript, client, crash tests | FAIL | no tests |
-| C5 | TLA+ TLC with Compact and Prune | FAIL | no spec |
+| C5 | TLA+ TLC with Compact, Prune, and StateNeverAheadOfData | FAIL | no spec |
 | C6 | Lean 4, no `sorry`, vectors tied to Rust, prune selector proof | FAIL | no project |
 | C7 | cargo-fuzz, 30 min, no crash | FAIL | no targets |
 | C8 | code-review GO, code-taste no fail, hostile-input | FAIL | no tip |
@@ -29,6 +32,7 @@ jhoard addendum 2 picks the highest manifest number. Peekbox does not. Peekbox o
 | C10 | 50k mailbox bench in `.lead/BENCH.md` | FAIL | no bench |
 | C11 | musl bins, Docker, CI, license, README | FAIL | no files |
 | C12 | Prune safety: selector, no blob DELETE, server read-only, pin bound | FAIL | spec only: `docs/STORAGE.md` section "Compact and prune". No test. |
+| C13 | Sync state on the confirm manifest, no `pull.json`, fork is not an overwrite | FAIL | spec: `docs/STORAGE.md` section "Sync state". No test. |
 
 Test count: 0. Fuzz time: none. TLC states: none. Lean theorems: none. Bugs found: none. Review findings fixed: none. Blockers: none.
 
@@ -50,7 +54,7 @@ An author does not edit a file it does not own. An author does not edit this fil
 
 ## Wave
 
-Wave 1 is T1, T2, and T3. They share no files. Worktrees: `~/.worktrees/peekbox/store`, `~/.worktrees/peekbox/tla`, `~/.worktrees/peekbox/lean`. Base commit is `00c76c6`.
+Wave 1 is T1, T2, and T3. They share no files. Worktrees: `~/.worktrees/peekbox/store`, `~/.worktrees/peekbox/tla`, `~/.worktrees/peekbox/lean`. Base commit is `6fc4927`. The authors were steered onto addendum 2. They did not start over.
 
 Land is `git merge --ff-only` by a non-author. If master moves, the author rebases, then the lead lands.
 
@@ -60,3 +64,4 @@ Land is `git merge --ff-only` by a non-author. If master moves, the author rebas
 - Addendum 1 is applied to `docs/STORAGE.md` and to the jhoard contract file. Conditional PUT is not a lock.
 - Wave 1 is running. T1 store `01a21dba-2eb9-7fc2-b45e-b33f861c1000`. T2 tla `01a21dba-2eb9-7fc2-b45e-b34c46055c6b`. T3 lean `01a21dba-2eb9-7fc2-b45e-b35e19f7a246`.
 - ACK-2. Addendum 2 is in the storage contract and in the jhoard contract file. C12 is added. T1, T2, and T3 are steered. They do not start over.
+- ACK-3. JMAP tokens are on the confirm manifest. There is no `pull.json`. C13 is added. The jhoard contract file matches. T1, T2, and T3 are steered. They do not start over.

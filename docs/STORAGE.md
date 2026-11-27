@@ -83,6 +83,12 @@ Canonical JSON has sorted object keys, no extra space, and UTF-8. Unknown fields
   "mailbox": "box",
   "uidvalidity": 1,
   "uidnext": 2,
+  "jmap_state": {
+    "Email": "s1",
+    "Mailbox": "m1",
+    "ContactCard": "c1",
+    "AddressBook": "a1"
+  },
   "entries": [
     {
       "uid": 1,
@@ -99,6 +105,10 @@ Canonical JSON has sorted object keys, no extra space, and UTF-8. Unknown fields
 Rules for a valid manifest:
 
 - `kind` is `delta`, `snapshot`, or `confirm`.
+- A `delta` manifest has no `jmap_state` field.
+- A `snapshot` manifest and a `confirm` manifest have `jmap_state`.
+- `jmap_state` has the keys `Email`, `Mailbox`, `ContactCard`, and `AddressBook`.
+- Each token is a string of 1 to 256 bytes. It has no NUL and no ASCII control byte.
 - `seq` is greater than or equal to 1. `parent` is greater than or equal to 0. A root manifest has `parent` 0 and `seq` 1.
 - `account` and `mailbox` match the key.
 - `entries` is sorted by `uid`. Each `uid` appears once. Each `uid` is in `1..uidnext`.
@@ -126,13 +136,32 @@ The writer uses this order.
 3. PUT each new blob that HEAD does not already show with the same size. A different size is an error. HEAD the blob again before the manifest PUT.
 4. Build the data manifest with `peekbox_store::merge::merge`. Set `parent` to the previous visible sequence, or 0. Set `seq` to one more than the highest sequence in the LIST, or 1.
 5. PUT the data manifest at its hash key. GET it and compare the bytes.
-6. PUT a confirm manifest. It has the same entries, the same `uidnext`, and the same `uidvalidity`. Its `parent` is the data `seq`. Its `seq` is the data `seq` plus 1. GET it and compare the bytes.
+6. PUT a confirm manifest. It has the same entries, the same `uidnext`, the same `uidvalidity`, and the batch `jmap_state`. Its `parent` is the data `seq`. Its `seq` is the data `seq` plus 1. GET it and compare the bytes. This PUT is the commit of the entries and of the sync state together.
 7. PUT the pointer hint at the confirm key. A lost pointer response does not fail the commit.
 8. Release the `flock`. Return ack only after step 6 compares equal.
 
 The data manifest `kind` is `snapshot` when a compact is due. Otherwise the kind is `delta`. The confirm manifest `kind` is `confirm`. A compact is due when the count of commits since the last snapshot is greater than or equal to `compact_every_commits`, or the age of that snapshot is greater than or equal to `compact_every_secs`. The defaults are 100 commits and 86400 seconds. The first commit is a snapshot.
 
-A crash before step 6 can leave a data manifest that is not confirmed. It is not visible. The next commit LISTs it and picks a higher sequence. Do not delete the orphan.
+A crash before step 6 can leave a data manifest that is not confirmed. It is not visible. The sync state does not advance. The next commit LISTs it and picks a higher sequence. Do not delete the orphan.
+
+There is no `state/{account}/pull.json` in the bucket and no mutable pull file on the host. The `flock` file holds no tokens. The writer must not PUT or DELETE that key.
+
+## Sync state
+
+The JMAP tokens for one batch live on the `confirm` manifest that commits that batch. A `snapshot` carries the same four tokens. A `delta` does not.
+
+The resume function is `peekbox_store::resume::sync_state`. It reads manifests for the account. That includes mailbox manifests and contact manifests.
+
+1. A candidate is a complete `confirm` whose parent manifest is complete, or a complete `snapshot` that has a child.
+2. When the candidate set is empty, the result is none. The writer does a full pass.
+3. When two candidates share a `parent`, the result is a fork. The writer stops. The writer does not pick one token and it does not overwrite the other. The fork metric fires.
+4. Otherwise the result is the `jmap_state` on the candidate with the highest `seq`, then the lowest key.
+
+The state cannot move ahead of durable data. The tokens are inside the confirm object. That object is one PUT. Resume does not read a token from a `delta`. Resume does not read a token from a `confirm` whose parent is missing or incomplete.
+
+A second writer does not replace a confirm key. The second writer creates another key. The two keys share a parent. That is a fork. It is not a silent overwrite.
+
+The IMAP server ignores `jmap_state`. It still accepts the field when it parses a manifest.
 
 A lost PUT response is resolved with HEAD or GET. Do not send a different body to an existing manifest key.
 
