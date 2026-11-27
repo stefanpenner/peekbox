@@ -223,15 +223,21 @@ pub(crate) mod fake {
                         }
                     }
                 }
+                let ready = complete(&got);
                 if let Ok(mut guard) = captured.lock() {
                     *guard = got;
                 }
-                let header = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = socket.write_all(header.as_bytes());
-                let _ = socket.write_all(body.as_bytes());
+                // Reply only after the body is in hand. A short reply followed by
+                // close sends a RST when the POST body is still unread.
+                if ready {
+                    let header = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes());
+                    let _ = socket.write_all(body.as_bytes());
+                    let _ = socket.flush();
+                }
             });
             Self {
                 url: format!("http://{address}/introspect"),
@@ -259,14 +265,37 @@ pub(crate) mod fake {
         };
         let head = &buf[..split];
         let body = &buf[split + 4..];
-        let mut length = 0_usize;
+        let Some(length) = content_length(head) else {
+            return false;
+        };
+        body.len() >= length
+    }
+
+    fn content_length(head: &[u8]) -> Option<usize> {
         for line in head.split(|byte| *byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if let Some(value) = line.strip_prefix(b"Content-Length:") {
-                let text = std::str::from_utf8(value).unwrap_or("").trim();
-                length = text.parse().unwrap_or(usize::MAX);
+            let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+                continue;
+            };
+            let (name, rest) = line.split_at(colon);
+            if !name.eq_ignore_ascii_case(b"content-length") {
+                continue;
             }
+            let value = rest[1..].trim_ascii();
+            return std::str::from_utf8(value).ok()?.parse().ok();
         }
-        body.len() >= length
+        None
+    }
+
+    #[test]
+    fn request_waits_for_the_body() {
+        let head = b"POST /introspect HTTP/1.1\r\ncontent-length: 11\r\nhost: 127.0.0.1\r\n\r\n";
+        assert!(!complete(head));
+        let mut partial = head.to_vec();
+        partial.extend_from_slice(b"token=");
+        assert!(!complete(&partial));
+        let mut full = head.to_vec();
+        full.extend_from_slice(b"token=short");
+        assert!(complete(&full));
     }
 }
