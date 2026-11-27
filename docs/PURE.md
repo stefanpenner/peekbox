@@ -2,6 +2,8 @@
 
 Version: 1. Date: 2026-11-27.
 
+`peekbox_store::view::visible_view` follows `docs/STORAGE.md`. `peekbox_store::uid::synth_uid` is the FNV-1a function in that file.
+
 These functions are pure. Lean proves them. Rust tests load the same vectors in `spec/vectors/`. Names below are the Rust names.
 
 A range bound is a number or star. A range is a pair of bounds. Numbers are `u32`. The number 0 is a parse error. A number above `u32::MAX` is a parse error.

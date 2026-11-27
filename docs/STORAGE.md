@@ -4,7 +4,9 @@ Version: 1. Date: 2026-11-27. Owner: peekbox.
 
 This file is the Garage layout for mail. The pull tool `jhoard` writes it. The peekbox server reads it. The same rules are in `~/src/jhoard/.lead/GARAGE-CONTRACT.md`.
 
-jhoard addendum 2 says a reader picks the highest manifest number. This file does not do that. A reader loads one pointer object. Peekbox owns this spec.
+Addendum 1 says Garage has no conditional writes. This file follows that fact. Source: `https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/`.
+
+jhoard addendum 2 says a reader picks the highest manifest number and does not use a pointer. This file uses a pointer as a hint only. The reader LISTs manifest keys and applies `visible_view`. Peekbox owns this spec.
 
 ## Words
 
@@ -12,66 +14,70 @@ A blob is the raw RFC 5322 bytes of one message. The bytes have no added header 
 
 A blob key is the SHA-256 of those bytes. The hex form is 64 lowercase hex characters.
 
-A snapshot is one pointer object plus the one manifest that the pointer names.
+A generation is the manifest sequence number. The first data manifest uses sequence 1. The decimal form has no leading zero. The key form is 20 digits with leading zeros.
 
-A generation is a decimal integer. The first commit uses generation 1. The number has no leading zero.
-
-The prefix is an optional key prefix. It has no leading slash and no trailing slash. An empty prefix means the key starts at the bucket root. A non-empty prefix is followed by one slash.
+The prefix has no leading slash and no trailing slash. An empty prefix means the key starts at the bucket root. A non-empty prefix is followed by one slash.
 
 An account token and a mailbox token match `^[A-Za-z0-9_-]{1,128}$`. Any other id is stored as `x` plus the lowercase hex of its UTF-8 bytes. The Rust function is `peekbox_store::key::path_id`.
+
+A manifest is complete when every blob it names exists and the stored size equals the object size.
+
+A manifest is confirmed when another complete manifest has `parent` equal to its `seq`.
 
 ## Keys
 
 ```text
 {prefix}/blobs/sha256/{hh}/{hex}
-{prefix}/manifests/{account}/{mailbox}/{generation}.json
+{prefix}/manifests/{account}/{mailbox}/{seq20}-{hash16}.json
 {prefix}/pointers/{account}/{mailbox}
-{prefix}/mailboxes/{account}/snapshots/{generation}.json
+{prefix}/mailboxes/{account}/snapshots/{seq20}-{hash16}.json
 {prefix}/mailboxes/{account}/pointer
 {prefix}/contacts/{account}/blobs/sha256/{hh}/{hex}
-{prefix}/contacts/{account}/snapshots/{generation}.json
+{prefix}/contacts/{account}/snapshots/{seq20}-{hash16}.json
 {prefix}/contacts/{account}/pointer
 ```
 
-`{hh}` is the first two characters of `{hex}`.
+`{hh}` is the first two characters of the blob hex. `{hash16}` is the first 16 lowercase hex characters of the SHA-256 of the canonical manifest bytes. The key names the body. A second body would have a different key. The writer does not replace a manifest body.
 
-The server does not read the `contacts/` tree. The writer still follows this layout for contacts.
+`{seq20}` is the sequence number as 20 digits. LIST order is sequence order, then hash order.
 
 ## S3 use
 
 The API is S3 only. There is no K2V. Use path-style URLs. The region string is `garage`. The endpoint comes from config.
 
-One PUT stores a whole object or it does not store that object. A later GET returns the whole old body, the whole new body, or a not-found. A GET does not return a prefix of a PUT.
+Garage does not support conditional PUT. `If-Match` and `If-None-Match` on PUT are not a lock. The writer does not send them for mutual exclusion. Garage ignores those headers and returns no error.
 
-Garage accepts `If-None-Match` on GET and HEAD. This contract does not require `If-None-Match` on PUT. Correctness comes from the rules below.
+One PUT stores a whole object or it does not store that object. A later GET returns the whole old body, the whole new body, or a not-found.
 
-The writer sends only HEAD, GET, and PUT. The writer does not send DELETE. The writer does not send a PUT that replaces a blob key or a manifest key.
+The writer sends only HEAD, GET, PUT, and LIST. The writer does not send DELETE.
 
-The reader sends only HEAD and GET.
+The reader sends only HEAD, GET, and LIST. The server never sends PUT or DELETE.
 
-One writer process owns one prefix. Two writers are outside this version.
+## One writer
+
+One pull process writes one account. The process holds an exclusive `flock` on `{state_dir}/peekbox-{account}.lock` for the whole commit. The lock is on the pull host. It is not a Garage object.
+
+The reader stays safe when two writers run by accident. Safety means the rules in the Read section. The fork metric fires. A later single writer can merge the fork by a normal commit.
 
 ## Pointer
 
-The mailbox pointer is one small UTF-8 JSON object.
+The pointer is a hint. The last PUT wins. The reader does not use it to choose the snapshot.
 
 ```json
-{"v":1,"generation":1,"manifest":"manifests/acct/box/1.json","uidvalidity":1}
+{"v":1,"key":"manifests/acct/box/00000000000000000002-0123456789abcdef.json","seq":2,"uidvalidity":1}
 ```
 
-`manifest` is the key under the prefix. It has no leading slash. `generation` matches the file name. `uidvalidity` matches the manifest.
-
-The mailbox-list pointer uses `snapshot` in place of `manifest`.
-
-```json
-{"v":1,"generation":1,"snapshot":"mailboxes/acct/snapshots/1.json"}
-```
+`key` is under the prefix and has no leading slash.
 
 ## Manifest
+
+Canonical JSON has sorted object keys, no extra space, and UTF-8. Unknown fields are an error. `uidvalidity` is always 1.
 
 ```json
 {
   "v": 1,
+  "seq": 1,
+  "parent": 0,
   "account": "acct",
   "mailbox": "box",
   "uidvalidity": 1,
@@ -91,89 +97,82 @@ The mailbox-list pointer uses `snapshot` in place of `manifest`.
 
 Rules for a valid manifest:
 
-- `v` is 1. Unknown fields are an error.
-- `account` and `mailbox` are the path tokens in the key.
-- `uidvalidity` is an integer greater than or equal to 1.
-- `uidnext` is an integer greater than or equal to 1.
-- `entries` is sorted by `uid` ascending. Each `uid` appears once.
-- Each `uid` is greater than or equal to 1 and less than `uidnext`.
-- `blob` is 64 lowercase hex characters.
-- `size` is the byte length of that blob.
-- `jmap_id` is unique in the mailbox. It is 1 to 200 UTF-8 bytes and it has no NUL.
+- `seq` is greater than or equal to 1. `parent` is greater than or equal to 0. A root manifest has `parent` 0 and `seq` 1.
+- `account` and `mailbox` match the key.
+- `entries` is sorted by `uid`. Each `uid` appears once. Each `uid` is in `1..uidnext`.
+- `blob` is 64 lowercase hex characters. `size` equals the blob length.
+- `jmap_id` is unique in the manifest. It is 1 to 200 UTF-8 bytes and it has no NUL.
 - `internaldate` matches `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`.
 - `flags` is sorted by raw byte order. Each flag is unique.
 - A flag matches `^(\\[A-Za-z][A-Za-z0-9]{0,30}|[A-Za-z0-9$][A-Za-z0-9$_.-]{0,30})$`.
-- The flag `\Recent` is an error in a manifest.
+- `\Recent` is an error.
 
-`uidvalidity` does not change for the life of the mailbox. The first empty mailbox uses `uidvalidity` 1 and `uidnext` 1 and an empty `entries` list.
+Entry rules for a child that extends its parent are in `docs/PURE.md`.
 
-## Mailbox list
+## Mailbox list and contacts
 
-```json
-{
-  "v": 1,
-  "account": "acct",
-  "mailboxes": [
-    {"id": "box", "name": "INBOX", "role": "inbox"}
-  ]
-}
-```
+The mailbox list uses the same sequence, parent, confirm, and pointer-hint rules. A list row is `{"id","name","role"}`. `role` is `inbox` or null. At most one inbox. A name has no `/`, no ASCII control byte, no `*`, and no `%`. Rows are sorted by `id`. A child list contains every parent id.
 
-`mailboxes` is sorted by `id`. Each `id` is a mailbox token. Each `name` is non-empty UTF-8. A name has no `/`, no ASCII control byte, no `*`, and no `%`. `role` is `inbox` or null. At most one row has role `inbox`.
-
-A later list contains every earlier mailbox id. A later list may change `name` or `role`. It does not remove an id.
-
-## Contacts
-
-```json
-{
-  "v": 1,
-  "account": "acct",
-  "entries": [
-    {"id": "C1", "vcf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
-  ]
-}
-```
-
-`entries` is sorted by `id`. A later snapshot contains every earlier id. Blobs use the same SHA-256 rule. The IMAP server ignores this tree.
+Contacts use the same rules. Each entry is `{"id","vcf","json"}` with blob hashes. The IMAP server does not read the contacts tree.
 
 ## Commit
 
 The writer uses this order.
 
-1. GET the pointer. A missing pointer means generation 0 and an empty manifest. `uidvalidity` is 1.
-2. For each raw message, compute SHA-256. HEAD the blob key. If the key is absent, PUT the bytes. If the key is present and the size matches, do not PUT. If the key is present and the size differs, stop with an error.
-3. HEAD the new manifest key. If it exists, stop with an error. PUT the new manifest. GET it. Confirm that the body parses and that it matches the bytes you sent.
-4. PUT the pointer as one object. GET the pointer. Confirm that `generation` is the new value. Return ack only after this GET matches.
-5. A crash before step 4 can leave a manifest that no pointer names. That manifest is not visible. The next commit uses a new generation. Do not delete the orphan.
+1. Take the account `flock`.
+2. LIST the manifest prefix. Build the previous view with `visible_view`. A missing list means an empty mailbox. `uidvalidity` is 1. `uidnext` is 1.
+3. PUT each new blob that HEAD does not already show with the same size. A different size is an error. HEAD the blob again before the manifest PUT.
+4. Build the data manifest with `peekbox_store::merge::merge`. Set `parent` to the previous visible sequence, or 0. Set `seq` to one more than the highest sequence in the LIST, or 1.
+5. PUT the data manifest at its hash key. GET it and compare the bytes.
+6. PUT a confirm manifest. It has the same entries, the same `uidnext`, and the same `uidvalidity`. Its `parent` is the data `seq`. Its `seq` is the data `seq` plus 1. GET it and compare the bytes.
+7. PUT the pointer hint at the confirm key. A lost pointer response does not fail the commit.
+8. Release the `flock`. Return ack only after step 6 compares equal.
 
-A lost PUT response is resolved with HEAD or GET. Do not send a second body to a blob key or a manifest key.
+A crash before step 6 can leave a data manifest that is not confirmed. It is not visible. The next commit LISTs it and picks a higher sequence. Do not delete the orphan.
 
-After a PUT of a blob, the writer HEAD or GET that blob before the manifest PUT. The manifest names only blobs that this check has confirmed.
-
-The pure merge is `peekbox_store::merge::merge`. The commit path calls it. The rules are in `docs/PURE.md`.
-
-Visible entries do not disappear. A move adds an entry in the destination mailbox and keeps the old entry. A flag change writes a new manifest with the same uid and the same blob.
+A lost PUT response is resolved with HEAD or GET. Do not send a different body to an existing manifest key.
 
 ## Read
 
-1. GET the mailbox-list pointer, then GET that snapshot.
-2. At the start of one IMAP command, GET the mailbox pointer, then GET that manifest. That pair is the snapshot for the whole command.
-3. GET a blob only by a hash that this snapshot names.
-4. A missing pointer means the mailbox does not exist.
-5. A missing manifest, a manifest that fails validation, or a missing blob is a hard error for that command. The reader emits no partial mailbox.
-6. The reader does not repair, delete, or rewrite an object.
+The function is `peekbox_store::view::visible_view`.
 
-A cache may store a manifest by its key and a blob by its hash. Loss of the cache does not change results. The pointer is loaded again on each command.
+1. LIST the manifest keys for the mailbox.
+2. Load each object. Skip a manifest that is not valid JSON or that fails validation.
+3. Skip a manifest that is not complete. The reader never emits an entry from an incomplete manifest.
+4. A manifest with no child in the complete set is not confirmed. The reader does not use it as the visible tip.
+5. Walk from parent 0. At each step, take confirmed children that extend the current entries. Follow the lowest key. If that set has more than one child, record a fork and still follow the lowest key.
+6. Emit every `jmap_id` from the other confirmed manifests too.
+7. The wire uid is the stored uid from the lowest-key confirmed manifest that contains that `jmap_id`, when that integer is still free. When the integer is already used, the wire uid is `peekbox_store::uid::synth_uid`.
+8. `synth_uid` is FNV-1a 32-bit with offset `2166136261` and prime `16777619`, then the high bit is set. A collision with a uid already in the view tries the hash of `jmap_id` plus one trailing NUL, then two NULs, then three. A fourth collision is `UidCollision`.
+9. A fork is also true when two complete manifests share a `parent`, or when `parent` is not the sequence of the previous manifest on this walk.
+10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is 1.
+
+The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. Every `jmap_id` visible in `S` stays visible. It keeps the same wire uid.
+
+A new key that sorts before a key the reader already has is outside that property. TLA config `Reorder` checks it. A counterexample is a finding. Do not drop the invariant.
+
+The pointer may prefetch one GET. The choice still comes from the LIST.
+
+On a fork the server adds one to `peekbox_manifest_fork_total`. Labels are `account` and `mailbox`.
+
+Alert rule:
+
+```text
+sum by (account, mailbox) (increase(peekbox_manifest_fork_total[5m])) > 0
+```
+
+The alert means two writers committed one mailbox. Run one pull for that account. The next commit merges the fork.
+
+A cache may store a manifest by its key and a blob by its hash. Loss of the cache does not change the view. The reader LISTs again on each command.
 
 ## Rust split
 
-`ReadStore` has load pointer, load mailbox list, load manifest, head blob, and get blob.
+`ReadStore` has list manifests, load manifest, head blob, get blob, and load the mailbox list.
 
 `CommitStore` has put blob, commit mailbox, commit mailbox list, and commit contacts.
 
-The server crate uses `ReadStore` only. It does not depend on a commit function.
+The server crate uses `ReadStore` only.
 
 ## Backend
 
-Tests use an in-memory backend that can fail a PUT, drop a response, and hide a key until a flush. A second test uses a real S3 endpoint when one is available on this Mac. Record which endpoint.
+Tests use an in-memory backend that can fail a PUT, drop a response, hide a key until a flush, and make a lower key visible after a higher key. A second test uses a real S3 endpoint when one is available on this Mac. Record which endpoint.

@@ -4,7 +4,11 @@ ACK
 
 Goal: a read-only IMAP server in Rust. Garage is the only source of truth. The S3 API is the only Garage API. Tag `v0.1.0` on `github.com/stefanpenner/peekbox` when C1 through C11 pass.
 
-The contract is `docs/STORAGE.md` version 1. The pure functions are `docs/PURE.md`. The IMAP behavior is `docs/IMAP.md`. The same storage rules are in `~/src/jhoard/.lead/GARAGE-CONTRACT.md`. jhoard addendum 2 picks the highest manifest number. Peekbox uses a pointer object. Peekbox owns that choice.
+The contract is `docs/STORAGE.md` version 1. The pure functions are `docs/PURE.md`. The IMAP behavior is `docs/IMAP.md`. The same storage rules are in `~/src/jhoard/.lead/GARAGE-CONTRACT.md`.
+
+Addendum 1 is in force. Garage has no conditional PUT. One pull process holds `flock` for one account. The pointer is a hint. The reader LISTs manifests and uses `visible_view`. A confirm manifest makes the data manifest visible before ack.
+
+jhoard addendum 2 picks the highest manifest number. Peekbox does not. Peekbox owns that choice.
 
 ## Checks
 
@@ -49,3 +53,4 @@ Land is `git merge --ff-only` by a non-author. If master moves, the author rebas
 ## Messages
 
 - ACK. The contract is written. Wave 1 starts.
+- Addendum 1 is applied to `docs/STORAGE.md` and to the jhoard contract file. Conditional PUT is not a lock.

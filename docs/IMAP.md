@@ -82,5 +82,8 @@ Expose these series:
 - `peekbox_garage_errors_total` with label `op`.
 - `peekbox_cache_hits_total` and `peekbox_cache_requests_total`.
 - `peekbox_manifest_age_seconds` as a gauge with labels `account` and `mailbox`.
+- `peekbox_manifest_fork_total` as a counter with labels `account` and `mailbox`.
+
+The fork alert is in `docs/STORAGE.md`.
 
 Before auth, `account` is an empty string. Error types are `parse`, `auth`, `store`, `tls`, and `protocol`.
