@@ -1,6 +1,6 @@
 # TLA handoff
 
-Branch `tla`. The model is hand-written. `specgen` cannot emit it. It skips records, sets, `CHOOSE`, and `[]`.
+Branch `tla`. Model commit: `888f20784ee2e4737636f0014b4191991dd23239`. The model is hand-written. `specgen` cannot emit it. It skips records, sets, `CHOOSE`, and `[]`.
 
 Files:
 
