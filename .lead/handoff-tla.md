@@ -1,6 +1,14 @@
 # TLA handoff
 
-Branch `tla`. Model commit: `888f20784ee2e4737636f0014b4191991dd23239`. The model is hand-written. `specgen` cannot emit it. It skips records, sets, `CHOOSE`, and `[]`.
+Branch `tla`. Rebased onto `dd4597be095c23a3f52e03ea535e6d6efe37e2a6`. Spec commit: `35fa961a0bfbe0ed13997c5ef2a646fd3e3d8fbf`. The model is hand-written. `specgen` does not apply. It skips records, sets, `CHOOSE`, and `[]`. Exit code 1.
+
+The reader matches `docs/STORAGE.md` after `fe40d57`.
+
+- The visible set is the union of every complete manifest. A newer snapshot does not hide an older complete manifest.
+- The IMAP wire uid is fixed for the message. Message 1 uses 3. Message 2 uses 4. It is not the stored uid.
+- Prune deletes a manifest only when its sequence is below the snapshot, its age is above retention, and every message on it is also on the snapshot.
+
+`WireStable`, `MsgStable`, and `PinOk` stay as written.
 
 Files:
 
@@ -8,54 +16,49 @@ Files:
 - `spec/tla/Prefix.cfg`
 - `spec/tla/Reorder.cfg`
 
-Scope: one mailbox, two writers, two messages. A confirm stores the only JMAP token. There is no `pull.json`. The pointer is a hint. Time jumps from 0 to 3. `Retention = 2`. `MaxPin = 1`. The synth wire uid is the constant 3, not FNV.
+Scope: one mailbox, two writers, two messages. Time jumps from 0 to 3. `Retention = 2`. `MaxPin = 1`.
 
 ## Commands
 
 ```
-tlc -w 8 -c spec/tla/Prefix.cfg spec/tla/PeekboxStore.tla
-tlc -w 8 -c spec/tla/Reorder.cfg spec/tla/PeekboxStore.tla
+tlc --parse /Users/stef/.worktrees/peekbox/tla/spec/tla/PeekboxStore.tla
+tlc -w 8 --raw -c /Users/stef/.worktrees/peekbox/tla/spec/tla/Prefix.cfg /Users/stef/.worktrees/peekbox/tla/spec/tla/PeekboxStore.tla -- -metadir /tmp/tlc-prefix-u2
+tlc -w 8 --raw -c /Users/stef/.worktrees/peekbox/tla/spec/tla/Reorder.cfg /Users/stef/.worktrees/peekbox/tla/spec/tla/PeekboxStore.tla -- -metadir /tmp/tlc-reorder-u2
+specgen -o /tmp/peekbox-specgen-union /Users/stef/.worktrees/peekbox/tla/spec/tla/PeekboxStore.tla
 ```
 
-TLC stopped at the first violation. The queue was not empty. These counts are for that run.
+Both searches finished. The queue was empty. No invariant failed.
 
 ## Prefix
 
-- Status: fail
-- Invariant: `WireStable`
-- Generated states: 92124
-- Distinct states: 25592
-- Depth: 12
-
-Trace: w1 writes snapshot seq 1 while its blob is hidden. w2 sees an empty view. w2 writes snapshot seq 3 with parent 0. The reader emits message 1 with wire uid 1. The blob for message 2 then appears. The reader starts at snapshot seq 3 and does not load seq 1. Message 1 is gone.
-
-The same trace also breaks `MsgStable` and `PinOk`. The pin age is still 0. TLC did not report those two names because `WireStable` is earlier in the config.
+- Status: pass
+- Generated states: 3201832
+- Distinct states: 792747
+- Depth: 20
+- Fingerprint collision estimate: 1.0E-7
 
 ## Reorder
 
-- Status: fail
-- Invariant: `WireStable`
-- Generated states: 73646
-- Distinct states: 17235
-- Depth: 11
+- Status: pass
+- Generated states: 6163315
+- Distinct states: 1155091
+- Depth: 20
+- Fingerprint collision estimate: 3.1E-7 optimistic, 5.6E-8 on the actual fingerprints
 
-Trace: both writers use seq 1. The reader emits message 2 with wire uid 1. The lower key for message 1 becomes visible later. Message 2 stays. Its wire uid becomes 3.
+## Invariants
 
-## Other invariants
+Each invariant holds on the full graph for Prefix and for Reorder:
 
-TLC did not finish either graph. On every state before the error state, these invariants held:
-
-- `TypeOK`
-- `NoIncomplete`
-- `ChainUid`
-- `UidValid`
-- `ServerNoWrite`
-- `BlobsKept`
-- `ForkDetected`
-- `PruneSafe`
-- `RetentionWindow`
-- `StateNeverAheadOfData`
-
-`ForkDetected` held. Two snapshots with parent 0 are a fork. The keys stay distinct. Resume returns `fork`. It does not pick one token. No confirm body is overwritten.
-
-The invariants were not weakened.
+- `TypeOK`: pass
+- `NoIncomplete`: pass
+- `ChainUid`: pass
+- `UidValid`: pass
+- `WireStable`: pass
+- `MsgStable`: pass
+- `ServerNoWrite`: pass
+- `BlobsKept`: pass
+- `ForkDetected`: pass
+- `PruneSafe`: pass
+- `PinOk`: pass
+- `RetentionWindow`: pass
+- `StateNeverAheadOfData`: pass
