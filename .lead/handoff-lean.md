@@ -8,7 +8,7 @@ Proof commit: `05026866db07879f9e794c834fe65953e78c932c`.
 
 Previous tip: `3a8df3aa4135cf72fe4e81d364f58cd343490cd7`.
 
-Repair tip: filled after the repair commit.
+Repair tip: `1f9f0ad187c5f939fcc9c7022068c6597589be13`.
 
 `/Users/stef/.elan/bin/lake build` in `spec/lean` completed successfully. The log shows no warning.
 
