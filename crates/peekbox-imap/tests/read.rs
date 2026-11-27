@@ -1,0 +1,255 @@
+mod common;
+
+use peekbox_store::{read_mailbox, CommitStore};
+
+use common::{
+    accounts, cmd, mail, must_contain, session, state, text_of, two_account_store, two_mail_store,
+    DATE_A, DATE_B,
+};
+
+#[test]
+fn fetch_uses_the_synth_uid_and_does_not_set_seen() {
+    let store = two_mail_store();
+    let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
+    let uid = view
+        .entries
+        .iter()
+        .find(|entry| entry.jmap_id == "A")
+        .expect("A")
+        .uid;
+    assert_ne!(uid, 1);
+    let kept = store.clone();
+    let mut imap = session(store);
+    must_contain(&cmd(&mut imap, "A1 SELECT INBOX\r\n"), "[READ-ONLY]");
+    let fetched = cmd(&mut imap, "A2 FETCH 1 (UID FLAGS BODY[])\r\n");
+    must_contain(&fetched, &format!("UID {uid}"));
+    assert!(!fetched.contains("\\Seen"), "{fetched}");
+    let flags = cmd(&mut imap, "A3 FETCH 1 FLAGS\r\n");
+    assert!(!flags.contains("\\Seen"), "{flags}");
+    let again = read_mailbox(&kept, "acct", "inbox", None).expect("again");
+    assert!(again
+        .entries
+        .iter()
+        .find(|entry| entry.jmap_id == "A")
+        .expect("A")
+        .flags
+        .is_empty());
+}
+
+#[test]
+fn fetch_reports_size_date_and_envelope() {
+    let store = two_mail_store();
+    let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
+    let size = view
+        .entries
+        .iter()
+        .find(|entry| entry.jmap_id == "A")
+        .expect("A")
+        .size;
+    let mut imap = session(store);
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    let fetched = cmd(
+        &mut imap,
+        "A2 FETCH 1 (RFC822.SIZE INTERNALDATE ENVELOPE)\r\n",
+    );
+    must_contain(&fetched, &format!("RFC822.SIZE {size}"));
+    must_contain(&fetched, "27-Nov-2026");
+    must_contain(&fetched, "Hello");
+    must_contain(&fetched, "ada");
+}
+
+#[test]
+fn partial_body_uses_the_slice() {
+    let mut imap = session(common::partial_store());
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    let fetched = cmd(&mut imap, "A2 FETCH 1 BODY[]<2.2>\r\n");
+    must_contain(&fetched, "cd");
+    let peek = cmd(&mut imap, "A3 FETCH 1 BODY.PEEK[]\r\n");
+    must_contain(&peek, "abcdef");
+    assert!(!peek.contains("\\Seen"), "{peek}");
+}
+
+#[test]
+fn search_matches_flags_text_dates_and_charset() {
+    let store = two_mail_store();
+    let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
+    let uid_b = view
+        .entries
+        .iter()
+        .find(|entry| entry.jmap_id == "B")
+        .expect("B")
+        .uid;
+    let size_b = view
+        .entries
+        .iter()
+        .find(|entry| entry.jmap_id == "B")
+        .expect("B")
+        .size;
+    let mut imap = session(store);
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    assert_search(&cmd(&mut imap, "A2 SEARCH ALL\r\n"), "1 2");
+    assert_search(&cmd(&mut imap, "A3 SEARCH UNSEEN\r\n"), "1");
+    assert_search(&cmd(&mut imap, "A4 SEARCH SEEN\r\n"), "2");
+    assert_search(&cmd(&mut imap, "A5 SEARCH BODY body\r\n"), "1");
+    assert_search(&cmd(&mut imap, "A6 SEARCH HEADER subject hello\r\n"), "1");
+    assert_search(
+        &cmd(&mut imap, &format!("A7 SEARCH LARGER {size_b}\r\n")),
+        "1",
+    );
+    assert_search(&cmd(&mut imap, "A8 SEARCH NOT SEEN\r\n"), "1");
+    assert_search(&cmd(&mut imap, "A9 SEARCH OR SEEN UNSEEN\r\n"), "1 2");
+    assert_search(&cmd(&mut imap, "B1 SEARCH CHARSET UTF-8 ALL\r\n"), "1 2");
+    let bad = cmd(&mut imap, "B2 SEARCH CHARSET US-ASCII ALL\r\n");
+    must_contain(&bad, "B2 NO");
+    must_contain(&bad, "BADCHARSET");
+    assert_search(&cmd(&mut imap, "B3 SEARCH SINCE 28-Nov-2026\r\n"), "2");
+    assert_search(&cmd(&mut imap, "B4 SEARCH BEFORE 28-Nov-2026\r\n"), "1");
+    assert_search(&cmd(&mut imap, "B5 SEARCH ON 27-Nov-2026\r\n"), "1");
+    assert_search(
+        &cmd(&mut imap, "B6 UID SEARCH SEEN\r\n"),
+        &format!("{uid_b}"),
+    );
+}
+
+fn assert_search(text: &str, ids: &str) {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("* SEARCH"))
+        .unwrap_or(text)
+        .trim();
+    assert_eq!(line, format!("* SEARCH {ids}"), "{text}");
+}
+
+#[test]
+fn list_lsub_and_status_use_the_snapshot() {
+    let store = two_mail_store();
+    let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
+    let mut imap = session(store);
+    let list = cmd(&mut imap, "A1 LIST \"\" *\r\n");
+    must_contain(&list, "LIST");
+    must_contain(&list, "INBOX");
+    let lsub = cmd(&mut imap, "A2 LSUB \"\" *\r\n");
+    must_contain(&lsub, "LSUB");
+    must_contain(&lsub, "INBOX");
+    let status = cmd(
+        &mut imap,
+        "A3 STATUS INBOX (MESSAGES RECENT UIDNEXT UIDVALIDITY UNSEEN)\r\n",
+    );
+    must_contain(&status, "MESSAGES 2");
+    must_contain(&status, "RECENT 0");
+    must_contain(&status, "UNSEEN 1");
+    must_contain(&status, "UIDVALIDITY 1");
+    must_contain(&status, &format!("UIDNEXT {}", view.uidnext));
+}
+
+#[test]
+fn select_and_examine_are_read_only() {
+    let store = two_mail_store();
+    let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
+    let mut imap = session(store);
+    let selected = cmd(&mut imap, "A1 SELECT inbox\r\n");
+    must_contain(&selected, "[READ-ONLY]");
+    must_contain(&selected, "EXISTS");
+    must_contain(&selected, "0 RECENT");
+    must_contain(&selected, &format!("UIDNEXT {}", view.uidnext));
+    let examined = cmd(&mut imap, "A2 EXAMINE INBOX\r\n");
+    must_contain(&examined, "[READ-ONLY]");
+}
+
+#[test]
+fn noop_and_idle_report_exists_when_the_count_changes() {
+    let store = two_mail_store();
+    let writer = store.clone();
+    let mut imap = session(store);
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    assert!(!cmd(&mut imap, "A2 NOOP\r\n").contains("EXISTS"));
+    assert!(!cmd(&mut imap, "A3 CHECK\r\n").contains("EXISTS"));
+    let _ = writer
+        .commit_mailbox(
+            "acct",
+            "inbox",
+            &[mail("C", &[], DATE_B, b"more\r\n")],
+            &state("s2"),
+        )
+        .expect("commit");
+    assert!(!cmd(&mut imap, "A4 CHECK\r\n").contains("EXISTS"));
+    must_contain(&cmd(&mut imap, "A5 NOOP\r\n"), "EXISTS");
+    must_contain(&cmd(&mut imap, "A6 IDLE\r\n"), "idling");
+    assert!(imap.poll_idle().is_empty());
+    let _ = writer
+        .commit_mailbox(
+            "acct",
+            "inbox",
+            &[mail("D", &[], DATE_A, b"d\r\n")],
+            &state("s3"),
+        )
+        .expect("commit");
+    must_contain(&text_of(&imap.poll_idle()), "EXISTS");
+    must_contain(&cmd(&mut imap, "DONE\r\n"), "A6 OK");
+}
+
+#[test]
+fn close_unselect_logout_and_unknown() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    must_contain(&cmd(&mut imap, "A2 CLOSE\r\n"), "A2 OK");
+    must_contain(&cmd(&mut imap, "A3 FETCH 1 FLAGS\r\n"), "A3 BAD");
+    cmd(&mut imap, "A4 SELECT INBOX\r\n");
+    must_contain(&cmd(&mut imap, "A5 UNSELECT\r\n"), "A5 OK");
+    must_contain(&cmd(&mut imap, "A6 FETCH 1 FLAGS\r\n"), "A6 BAD");
+    let bye = cmd(&mut imap, "A7 LOGOUT\r\n");
+    must_contain(&bye, "* BYE");
+    must_contain(&bye, "A7 OK");
+    assert!(imap.logged_out());
+    assert!(imap.push(b"A8 NOOP\r\n").is_empty());
+    let mut fresh = session(two_mail_store());
+    must_contain(&cmd(&mut fresh, "A1 FOOBAR\r\n"), "A1 BAD");
+}
+
+#[test]
+fn writes_are_rejected_as_read_only() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    for line in [
+        "B1 STORE 1 +FLAGS (\\Seen)\r\n",
+        "B2 UID STORE 1 +FLAGS (\\Seen)\r\n",
+        "B3 EXPUNGE\r\n",
+        "B4 SUBSCRIBE INBOX\r\n",
+        "B5 MOVE 1 INBOX\r\n",
+    ] {
+        must_contain(&cmd(&mut imap, line), "NO [READ-ONLY] read-only");
+    }
+}
+
+#[test]
+fn two_accounts_use_account_names() {
+    let mut imap = accounts(
+        two_account_store(),
+        vec!["acct".to_string(), "other".to_string()],
+    );
+    let list = cmd(&mut imap, "A1 LIST \"\" *\r\n");
+    must_contain(&list, "acct/INBOX");
+    must_contain(&list, "other/INBOX");
+    must_contain(&cmd(&mut imap, "A2 SELECT INBOX\r\n"), "A2 NO");
+    must_contain(&cmd(&mut imap, "A3 SELECT acct/inbox\r\n"), "[READ-ONLY]");
+}
+
+#[test]
+fn id_namespace_and_hostile_bytes() {
+    let mut imap = session(two_mail_store());
+    must_contain(&cmd(&mut imap, "A1 ID NIL\r\n"), "peekbox");
+    must_contain(&cmd(&mut imap, "A2 NAMESPACE\r\n"), "NAMESPACE");
+    let samples: &[&[u8]] = &[
+        b"",
+        b"\0",
+        b"\r\n",
+        b"A1\r\n",
+        b"\xff\xff\r\n",
+        b"A9 NOOP",
+        b"DONE\r\n",
+    ];
+    for sample in samples {
+        let _ = imap.push(sample);
+    }
+    must_contain(&cmd(&mut imap, "B1 NOOP\r\n"), "B1 OK");
+}
