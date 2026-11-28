@@ -1,15 +1,0 @@
-A1 SELECT INB"1ññ "fuzz")
-A004 NAMESPACEESSAGES RECENT UA001 CAPABILITY
-A002 NOOP
-A003 ID ("name" "fuz\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"*"
-A007 \\\\\\\\ INB"1ññ "fuzz")
-A004 NAMESPACE
-A00X (mESSAGES RECENT UA001 CAPABILITY«ªªªªªª
-
-A002 NOOP
-A003 ID ("name" "fuz\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"*"
-A007 \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\ES RECENT UIDNEXT X
-A009 E*"
-A007 SY UNSEEN)
-A008
-A00500.4>

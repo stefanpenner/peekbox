@@ -1,13 +1,0 @@
-A1 SELECT INB"X (mESSAGES RECMNT UA001 CAPABILMTY
-A002 NOOP
-A003 ID ("name" "fuz\\\\\\\\\\\\\\\\\\"*"
-A007 \\\\\\\\ IN‚"1ññ "fuzz"ªªªªª
-
-A002 NOOP
-A003 ID ("name" "fuz\\\\\\\\\\\\\\\\\\\\\\\\]\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"*"
-A007 \\\
-A007 SY UN)
-A004 NAMESPACE
-A00X (mES RECENT UA001A005 TCHN
-LIST "" "*"
-A00.4>

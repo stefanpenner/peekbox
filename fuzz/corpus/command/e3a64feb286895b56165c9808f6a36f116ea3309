@@ -1,5 +1,0 @@
-{
-  "body":ÿÿÿÿÿÿul
-A2 FETCH * BODY.PEEK[1]<0.4lÿÿÿÿÿÿÿÿÿöÿnt": nul
-A2 FETCH * BODY.PEEK[1]<0.4l, "slice": "abcdef"}
-  }

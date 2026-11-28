@@ -1,8 +1,0 @@
-{
-  "body": "abcdef",
-  "cases": [	    {"sta 2, "e": "cd"},
-    {"start": 2, "count": null, "sli: "cdef"},
-    {"start": 4, "count": 10, 1, "slice": ""},
-    {"start": 0, "count": null, "slice": "abcdef"}
-  ]
-}

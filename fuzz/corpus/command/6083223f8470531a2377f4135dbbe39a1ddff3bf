@@ -1,9 +1,0 @@
-AA023 LOGIN {4}
-user {0}
-pass
-[HEADER:::::::::::::::::OX {6}
-abcdefghA023 LOGIN {4}
-user {0}
-pass
-A024 SEOUT
-ñ

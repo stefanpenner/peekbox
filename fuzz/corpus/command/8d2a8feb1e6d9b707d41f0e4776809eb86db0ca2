@@ -1,8 +1,0 @@
-A001 CAP (UID RA001 CAPABILITYADER]<0.10>
-A015 UID FETCH 1:* (UID RA001 CAPABILITY
-A002 NOOP
-A002 ID ("name" "fuzze" "fuzzame" "fuzz1e" "fuzz")FC822.XEADER)
-A00A134 UID SEARCH CHARSET UTF-8 N
-DONE
- SELA0ECT 
-A2

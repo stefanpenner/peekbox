@@ -1,15 +1,0 @@
-A001 C ("na÷D SEARCHUIe" "fuzz")
-A004 NAME
-A00ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ6 LSUB "" "*"
-A007 STATUS INBOX (MEDLE
-DONE
-A020 CLOÓE
-A0 {4}
-pass
-A024 SEARCH TEX\ {5+}
-hello
-A025 NOKOUTSP LSU"
-A006 LSUB "" "*"
-A007 STATUS INBOX (XT {5+}
-hello
-A025 NOGOUT

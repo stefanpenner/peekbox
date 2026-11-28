@@ -1,15 +1,0 @@
-A001 CAPABILITY
-A004 NOOP
-A003 ID ("name" "fuzz")
-A004 NAMESPACE
-A005 TCHT "" "*"
-A00••••••••••••••••A02ss
-A024 SEARCH TEXT {5+}
-hell1 UNSELECT
-A0o
-A025 LO22 APPEND INBOX {8}
-abcdefghA023 LOGIN {4}
-user {4}
-pass
-A02SE 4AGOUTRCH TEXT {5+}
-

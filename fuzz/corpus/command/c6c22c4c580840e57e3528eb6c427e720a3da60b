@@ -1,15 +1,0 @@
-TTCH 1 BODY[1]<0CH 1 BODY[1]<0>
-.4A013 FETCH 1 BODY.PEEK[TEX{
-  "bA001 CAPABILITY
-A"uA1CH 1 BODY[1]<0CH 1 BODY[1]<0>
-.4A013 FETCH 1 BODY.PEEK[TEX{
-  "bA001 CAPABILITY
-A002 NOOP
-A003 »D ("name" "fuzz")
-A004 NAMESPACE
-A005 LIST ids": [1, 5, 9],
-  "uid_of": [
-    {"seq": 1, "uid": 1},
-   002 NOOP
-A003 »D ("name" "fuzz")
-A004 ove

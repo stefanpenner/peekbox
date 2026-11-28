@@ -1,9 +1,0 @@
-A001 CAPABIL22.SIZE ENVELOPE BODY BODYSTRUCTURE)
-A011 FETCH 1 BODY[]
-A012 FETCH 1 ENVELOPE BODY BODYSTRUCTURE)
-A022 FETCH 1 BODY[]A012 FETCH 1 BODY▓▓▓ЪЪЪz▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓nf1]<0.4>
-A013 FETCH 1 BODY.PEEK[TEXT]<2.2>
-A014 FETCH 1 BODY[HEADER]<0.10>
-A015 UID FETCH 1:* (UID RFC82HEADER)
-A0▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓нннннннннннннннннннннннннннннннннннннннннннннннннннннннннннннн▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓1]<0.4>
-A0131 FETCH 1 BODY.PEEK[TEXT

@@ -1,17 +1,0 @@
-A00BILITY03A
-0 NOOP
-A004 ID "*"
-A0017 ULOGO INBfTCHออออออÝออออตอออATTTTTTTอออออveออ
-วออออออตอออออออออ
-	อr {4}
-pass
-A024 CREAS
-0 NOOP
-A004 ID "*"
-A0017 ULOGO INBfTCHออH TEXTออ
-วอออสออตอออออออออ
-	อr({4}
-pass
-A024 CREASH TEXT {5+}
-h?ello
-A025 LOGOUT

@@ -1,6 +1,0 @@
-A001 CAPABIL•••••••••••••••••••••••••••••••••••••••ITY
-A002 NOOP
-SELECT INBOX
-A009 EXAMINE INBOX
-A010 FETCH 1 (FLAGS UþÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿXT hello
-OUT

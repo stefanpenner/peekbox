@@ -1,3 +1,0 @@
-{
-  "true": ["APPEND", "store", "UID STORE", "UID EXPUNGE", "FETCH", "UID FETCH", "UID SEARCH", "SELEC "UID SEARCH", "SELECT", "EXAMINE", "NOOP"]
-}

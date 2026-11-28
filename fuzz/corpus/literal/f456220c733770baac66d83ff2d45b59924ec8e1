@@ -1,15 +1,0 @@
-{
-  "ne": "confirm",
-        "email": "s2",
-        "mailbox": "m1",
- _card": "c1",
-      "address ;_book": "a0"
-    }
-  },
-  "fork": {
-    "extra": {"k 3, "p0arent": 1, "kind": "confirm"},
-    "result": "fork"
-  },
-  "delta_only": {"result": "none"},
-  "empty": {"result": "none"}
-}

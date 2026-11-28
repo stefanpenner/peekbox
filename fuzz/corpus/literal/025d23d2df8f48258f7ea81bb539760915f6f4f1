@@ -1,29 +1,0 @@
-A1 
- BODY[]9
-A012 F
-p
-A006 LSUB user {4}
-pass
-A0
-RCH LSUB "" "*"0A
-07 STATUS INBr {4}AGS UID KNTERNALDATE RFC8212 F
-p
-A006 LSUB user {4}
-pass
-A0
-END INBOX {8}pass
-A0RCH
-A006 LSUB user {4}
-pass
-A0
-RCH LSUB "" "*"
-A007 STATUS INBr {4}AGS UID KNTERNALDATE RFC8212 F
-p
-A006 LSUB user {4}
-pass
-A0
-END INBOX {8}
-abcdefghA023 LOG'N {4}
-user {4}
-pass
-A0 CHARSET UTF2-
