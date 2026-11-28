@@ -204,11 +204,8 @@ impl<S: ReadStore> ReadStore for Metered<S> {
 }
 
 fn prefix_of(rows: &[ListedManifest], account: &str, mailbox: &str) -> Option<String> {
-    let marker = format!(
-        "manifests/{}/{}/",
-        peekbox_store::key::path_id(account),
-        peekbox_store::key::path_id(mailbox)
-    );
+    let mut marker = peekbox_store::key::manifest_prefix("", account, mailbox);
+    marker.push('/');
     rows.iter().find_map(|row| {
         let at = row.key.find(&marker)?;
         Some(row.key[..at].trim_end_matches('/').to_owned())
