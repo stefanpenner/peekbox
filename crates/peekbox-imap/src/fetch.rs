@@ -19,15 +19,24 @@ use crate::section::slice_partial;
 use crate::seqset::{from_sequence_set, resolve_sequence, resolve_uids};
 use crate::wire;
 
+/// A FETCH that cannot be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchFail {
+    /// The tagged reply stays `BAD command unknown`.
+    Bad,
+    /// Present bytes contain a NUL. The tagged reply is `NO store`.
+    Nul,
+}
+
 pub(crate) fn fetch_lines(
     mails: &[Mail],
     set: &SequenceSet,
     spec: &MacroOrMessageDataItemNames<'_>,
     uid: bool,
-) -> Result<Vec<u8>, ()> {
+) -> Result<Vec<u8>, FetchFail> {
     let names = item_names(spec, uid);
     if names.iter().any(is_binary) {
-        return Err(());
+        return Err(FetchFail::Bad);
     }
     let mut out = Vec::new();
     for index in indexes(set, mails, uid) {
@@ -40,7 +49,7 @@ fn append_fetch(
     out: &mut Vec<u8>,
     mail: &Mail,
     names: &[MessageDataItemName<'_>],
-) -> Result<(), ()> {
+) -> Result<(), FetchFail> {
     let mut items = Vec::new();
     for name in names {
         if let Some(item) = one_item(mail, name)? {
@@ -57,11 +66,13 @@ fn append_fetch(
 fn one_item<'a>(
     mail: &'a Mail,
     name: &MessageDataItemName<'a>,
-) -> Result<Option<MessageDataItem<'a>>, ()> {
+) -> Result<Option<MessageDataItem<'a>>, FetchFail> {
     let item = match name {
-        MessageDataItemName::Body => MessageDataItem::Body(structure(&mail.raw).ok_or(())?),
+        MessageDataItemName::Body => {
+            MessageDataItem::Body(structure(&mail.raw).ok_or(FetchFail::Bad)?)
+        }
         MessageDataItemName::BodyStructure => {
-            MessageDataItem::BodyStructure(structure(&mail.raw).ok_or(())?)
+            MessageDataItem::BodyStructure(structure(&mail.raw).ok_or(FetchFail::Bad)?)
         }
         MessageDataItemName::Envelope => MessageDataItem::Envelope(envelope(&mail.raw)),
         MessageDataItemName::Flags => MessageDataItem::Flags(flag_list(&mail.flags)),
@@ -71,24 +82,29 @@ fn one_item<'a>(
             };
             MessageDataItem::InternalDate(date)
         }
-        MessageDataItemName::Rfc822 => MessageDataItem::Rfc822(nstring(&mail.raw)),
+        MessageDataItemName::Rfc822 => {
+            reject_nul(&mail.raw)?;
+            MessageDataItem::Rfc822(nstring(&mail.raw))
+        }
         MessageDataItemName::Rfc822Header => {
-            MessageDataItem::Rfc822Header(header_nstring(&mail.raw))
+            MessageDataItem::Rfc822Header(header_nstring(&mail.raw)?)
         }
         MessageDataItemName::Rfc822Size => {
             MessageDataItem::Rfc822Size(u32::try_from(mail.size).unwrap_or(u32::MAX))
         }
         MessageDataItemName::Rfc822Text => {
-            MessageDataItem::Rfc822Text(nstring(crate::body::body_bytes(&mail.raw)))
+            let text = crate::body::body_bytes(&mail.raw);
+            reject_nul(text)?;
+            MessageDataItem::Rfc822Text(nstring(text))
         }
         MessageDataItemName::Uid => {
-            MessageDataItem::Uid(NonZeroU32::try_from(mail.uid).map_err(|_| ())?)
+            MessageDataItem::Uid(NonZeroU32::try_from(mail.uid).map_err(|_| FetchFail::Bad)?)
         }
         MessageDataItemName::BodyExt {
             section, partial, ..
-        } => body_ext(mail, section.as_ref(), *partial),
+        } => body_ext(mail, section.as_ref(), *partial)?,
         MessageDataItemName::Binary { .. } | MessageDataItemName::BinarySize { .. } => {
-            return Err(())
+            return Err(FetchFail::Bad);
         }
     };
     Ok(Some(item))
@@ -98,27 +114,44 @@ fn body_ext<'a>(
     mail: &'a Mail,
     section: Option<&Section<'a>>,
     partial: Option<(u32, NonZeroU32)>,
-) -> MessageDataItem<'a> {
+) -> Result<MessageDataItem<'a>, FetchFail> {
     let origin = partial.map(|(start, _)| start);
-    let data = section_nstring(&mail.raw, section, partial);
-    MessageDataItem::BodyExt {
+    let data = section_nstring(&mail.raw, section, partial)?;
+    Ok(MessageDataItem::BodyExt {
         section: section.cloned(),
         origin,
         data,
-    }
+    })
 }
 
 fn section_nstring<'a>(
     raw: &'a [u8],
     section: Option<&Section<'_>>,
     partial: Option<(u32, NonZeroU32)>,
-) -> NString<'a> {
+) -> Result<NString<'a>, FetchFail> {
     let Some(bytes) = section_bytes(raw, section) else {
-        return NString::NIL;
+        return Ok(NString::NIL);
     };
     match bytes {
-        Cow::Borrowed(bytes) => nstring(partial_slice(bytes, partial)),
-        Cow::Owned(bytes) => nstring_vec(partial_slice(&bytes, partial).to_vec()),
+        Cow::Borrowed(bytes) => checked_nstring(partial_slice(bytes, partial)),
+        Cow::Owned(bytes) => {
+            let slice = partial_slice(&bytes, partial);
+            reject_nul(slice)?;
+            Ok(nstring_vec(slice.to_vec()))
+        }
+    }
+}
+
+fn checked_nstring(bytes: &[u8]) -> Result<NString<'_>, FetchFail> {
+    reject_nul(bytes)?;
+    Ok(nstring(bytes))
+}
+
+fn reject_nul(bytes: &[u8]) -> Result<(), FetchFail> {
+    if bytes.contains(&0) {
+        Err(FetchFail::Nul)
+    } else {
+        Ok(())
     }
 }
 
@@ -138,8 +171,10 @@ fn flag_list(flags: &[String]) -> Vec<FlagFetch<'_>> {
         .collect()
 }
 
-fn header_nstring(raw: &[u8]) -> NString<'static> {
-    nstring_vec(owned_section(raw, Some(&Section::Header(None))))
+fn header_nstring(raw: &[u8]) -> Result<NString<'static>, FetchFail> {
+    let bytes = owned_section(raw, Some(&Section::Header(None)));
+    reject_nul(&bytes)?;
+    Ok(nstring_vec(bytes))
 }
 
 fn item_names<'a>(
@@ -199,7 +234,7 @@ mod tests {
     };
     use imap_codec::imap_types::sequence::SequenceSet;
 
-    use super::fetch_lines;
+    use super::{fetch_lines, FetchFail};
     use crate::mail::Mail;
 
     fn part(n: u32) -> Part {
@@ -224,6 +259,110 @@ mod tests {
         let set = SequenceSet::try_from("1").expect("set");
         let bytes = fetch_lines(std::slice::from_ref(&mail), &set, &spec, false).expect("fetch");
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn fetch_all(raw: &[u8]) -> Vec<u8> {
+        let mail = Mail {
+            seq: 1,
+            uid: 1,
+            flags: Vec::new(),
+            internaldate: "2020-01-01T00:00:00Z".to_string(),
+            size: u64::try_from(raw.len()).unwrap_or(0),
+            raw: raw.to_vec(),
+        };
+        let spec =
+            MacroOrMessageDataItemNames::MessageDataItemNames(vec![MessageDataItemName::BodyExt {
+                section: None,
+                partial: None,
+                peek: true,
+            }]);
+        let set = SequenceSet::try_from("1").expect("set");
+        fetch_lines(std::slice::from_ref(&mail), &set, &spec, false).expect("fetch")
+    }
+
+    fn one_item_lines(
+        raw: &[u8],
+        name: MessageDataItemName<'static>,
+    ) -> Result<Vec<u8>, FetchFail> {
+        let mail = Mail {
+            seq: 1,
+            uid: 1,
+            flags: Vec::new(),
+            internaldate: "2020-01-01T00:00:00Z".to_string(),
+            size: u64::try_from(raw.len()).unwrap_or(0),
+            raw: raw.to_vec(),
+        };
+        let spec = MacroOrMessageDataItemNames::MessageDataItemNames(vec![name]);
+        let set = SequenceSet::try_from("1").expect("set");
+        fetch_lines(std::slice::from_ref(&mail), &set, &spec, false)
+    }
+
+    fn nul_probe() -> Vec<u8> {
+        let mut raw = b"Subject: hi\r\n\r\nHi".to_vec();
+        raw.push(0);
+        raw.extend_from_slice(b"there");
+        raw
+    }
+
+    #[test]
+    fn a_present_nul_is_a_store_error_and_binary_stays_bad() {
+        let raw = nul_probe();
+        let body = MessageDataItemName::BodyExt {
+            section: None,
+            partial: None,
+            peek: true,
+        };
+        let text = MessageDataItemName::BodyExt {
+            section: Some(Section::Text(None)),
+            partial: None,
+            peek: true,
+        };
+        assert_eq!(one_item_lines(&raw, body), Err(FetchFail::Nul));
+        assert_eq!(one_item_lines(&raw, text), Err(FetchFail::Nul));
+        assert_eq!(
+            one_item_lines(&raw, MessageDataItemName::Rfc822),
+            Err(FetchFail::Nul)
+        );
+        assert_eq!(
+            one_item_lines(&raw, MessageDataItemName::Rfc822Text),
+            Err(FetchFail::Nul)
+        );
+        let header = one_item_lines(
+            &raw,
+            MessageDataItemName::BodyExt {
+                section: Some(Section::Header(None)),
+                partial: None,
+                peek: true,
+            },
+        )
+        .expect("header");
+        let header_text = String::from_utf8_lossy(&header);
+        assert!(header_text.contains("Subject: hi"), "{header_text}");
+        assert!(!header_text.contains("NIL"), "{header_text}");
+        assert_eq!(
+            one_item_lines(
+                b"Subject: hi\r\n\r\nHi\r\n",
+                MessageDataItemName::Binary {
+                    section: Vec::new(),
+                    partial: None,
+                    peek: false,
+                },
+            ),
+            Err(FetchFail::Bad)
+        );
+    }
+
+    #[test]
+    fn an_8bit_byte_returns_the_body() {
+        let raw = b"Subject: hi\r\n\r\nHi\xffthere";
+        let bytes = fetch_all(raw);
+        assert!(
+            bytes
+                .windows(raw.len())
+                .any(|window| window == raw.as_slice()),
+            "{bytes:?}"
+        );
+        assert!(!bytes.windows(3).any(|window| window == b"NIL"));
     }
 
     #[test]

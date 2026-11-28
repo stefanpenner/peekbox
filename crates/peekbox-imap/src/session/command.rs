@@ -284,7 +284,8 @@ impl<S: ReadStore> Session<S> {
         };
         match fetch::fetch_lines(&mails, set, spec, uid) {
             Ok(lines) => finish(tag, lines, "fetch"),
-            Err(()) => wire::bad(tag, "command unknown"),
+            Err(fetch::FetchFail::Nul) => wire::no(tag, None, "store"),
+            Err(fetch::FetchFail::Bad) => wire::bad(tag, "command unknown"),
         }
     }
 
@@ -783,6 +784,10 @@ mod tests {
     }
 
     fn mailbox() -> MemoryStore {
+        mailbox_with(b"Subject: Hi\r\n\r\nbody\r\n")
+    }
+
+    fn mailbox_with(body: &[u8]) -> MemoryStore {
         let store = MemoryStore::new("");
         store.set_policy(test_policy::policy()).expect("policy");
         let list_state = JmapState::new("s0", "m", "c", "a").expect("state");
@@ -806,7 +811,7 @@ mod tests {
                     jmap_id: "A".to_string(),
                     flags: vec!["\\Seen".to_string()],
                     internaldate: "2026-11-27T00:00:00Z".to_string(),
-                    body: b"Subject: Hi\r\n\r\nbody\r\n".to_vec(),
+                    body: body.to_vec(),
                 }],
                 &mail_state,
             )
@@ -816,6 +821,40 @@ mod tests {
 
     fn accounts() -> Vec<String> {
         vec!["acct".to_string()]
+    }
+
+    fn probe_nul() -> Vec<u8> {
+        let mut body = b"Subject: hi\r\n\r\nHi".to_vec();
+        body.push(0);
+        body.extend_from_slice(b"there");
+        body
+    }
+
+    #[test]
+    fn a_present_body_with_a_nul_is_no_store() {
+        let _ = take_kind();
+        let mut imap = Session::authenticated(mailbox_with(&probe_nul()), accounts());
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        for line in [
+            "A2 FETCH 1 BODY[]\r\n",
+            "A3 FETCH 1 RFC822\r\n",
+            "A4 FETCH 1 RFC822.TEXT\r\n",
+        ] {
+            let reply = push(&mut imap, line);
+            assert!(reply.contains(" NO "), "{reply}");
+            assert!(reply.contains("store"), "{reply}");
+            assert!(!reply.contains("NIL"), "{reply}");
+            assert!(!reply.contains("BAD"), "{reply}");
+        }
+        assert_eq!(take_kind(), None);
+        let header = push(&mut imap, "A5 FETCH 1 BODY[HEADER]\r\n");
+        assert!(header.contains("Subject: hi"), "{header}");
+        assert!(header.contains("A5 OK"), "{header}");
+        assert!(!header.contains("NIL"), "{header}");
+        let missing = push(&mut imap, "A6 FETCH 1 BODY[2]\r\n");
+        assert!(missing.contains("BODY[2] NIL"), "{missing}");
+        assert!(missing.contains("A6 OK"), "{missing}");
     }
 
     #[test]
