@@ -1,9 +1,10 @@
 # IMAP fuzz handoff
 
-Fuzz commit: 9347b2084799f6d7eb98fdbb8452423a21530618
-The branch tip is the child of the fuzz commit. That child only updates this file.
+Fuzz commit: 59f213a575901ab23d165d9ba40e0f49047874b7
+Drop commit: fe7f69c5dc4d982723d295ac854b683800103bc6
+The branch tip is the child of the drop commit. That child only updates this file.
 Branch: fuzz
-Base: c0aae6c
+Base: f7dfd5dbefcf66547f8007de5bfd07191ef86d90
 
 The harness is in `fuzz/`. It calls public functions only. The library crates are unchanged.
 
