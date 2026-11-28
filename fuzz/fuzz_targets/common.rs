@@ -3,9 +3,7 @@
 use std::sync::OnceLock;
 
 use peekbox_imap::Session;
-use peekbox_store::{
-    CommitStore, JmapState, MailIn, MailboxRole, MailboxRow, MemoryStore, Policy,
-};
+use peekbox_store::{CommitStore, JmapState, MailIn, MailboxRole, MailboxRow, MemoryStore, Policy};
 
 pub fn session() -> Session<MemoryStore> {
     Session::authenticated(store(), vec!["acct".to_string()])
