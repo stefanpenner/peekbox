@@ -95,20 +95,21 @@ pub(crate) fn owned_section(raw: &[u8], section: Option<&Section<'_>>) -> Vec<u8
 }
 
 pub(crate) fn envelope(raw: &[u8]) -> Envelope<'static> {
-    let from = addresses(&header_text(raw, b"from"));
-    let sender = or_from(&addresses(&header_text(raw, b"sender")), &from);
-    let reply_to = or_from(&addresses(&header_text(raw, b"reply-to")), &from);
+    let parsed = fields(raw);
+    let from = addresses(&field_text(&parsed, b"from"));
+    let sender = or_from(&addresses(&field_text(&parsed, b"sender")), &from);
+    let reply_to = or_from(&addresses(&field_text(&parsed, b"reply-to")), &from);
     Envelope {
-        date: optional_nstring(&header_text(raw, b"date")),
-        subject: optional_nstring(&header_text(raw, b"subject")),
+        date: optional_nstring(&field_text(&parsed, b"date")),
+        subject: optional_nstring(&field_text(&parsed, b"subject")),
         from,
         sender,
         reply_to,
-        to: addresses(&header_text(raw, b"to")),
-        cc: addresses(&header_text(raw, b"cc")),
-        bcc: addresses(&header_text(raw, b"bcc")),
-        in_reply_to: optional_nstring(&header_text(raw, b"in-reply-to")),
-        message_id: optional_nstring(&header_text(raw, b"message-id")),
+        to: addresses(&field_text(&parsed, b"to")),
+        cc: addresses(&field_text(&parsed, b"cc")),
+        bcc: addresses(&field_text(&parsed, b"bcc")),
+        in_reply_to: optional_nstring(&field_text(&parsed, b"in-reply-to")),
+        message_id: optional_nstring(&field_text(&parsed, b"message-id")),
     }
 }
 
@@ -155,9 +156,16 @@ fn header_value(raw: &[u8], name: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn header_text(raw: &[u8], name: &[u8]) -> String {
-    header_value(raw, name).map_or(String::new(), |value| {
-        String::from_utf8_lossy(&value).into_owned()
-    })
+    field_text(&fields(raw), name)
+}
+
+fn field_text(parsed: &[Field], name: &[u8]) -> String {
+    parsed
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+        .map_or(String::new(), |field| {
+            String::from_utf8_lossy(&field.value).into_owned()
+        })
 }
 
 fn fields(raw: &[u8]) -> Vec<Field> {
