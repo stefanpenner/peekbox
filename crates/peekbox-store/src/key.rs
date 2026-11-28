@@ -2,16 +2,16 @@
 
 use sha2::{Digest, Sha256};
 
-/// A token stays as itself. Every other id becomes `x.` plus lowercase hex.
+/// A token stays as itself. Every other id becomes `x` plus lowercase hex.
 ///
-/// A token matches `^[A-Za-z0-9_-]{1,128}$`. The dot is outside that set, so the
-/// encoded form cannot equal a token.
+/// A token matches `^[A-Za-z0-9_-]{1,128}$`. An encoded id can equal a token.
+/// `a/b` and the token `x612f62` share one key. That is the shared rule.
 #[must_use]
 pub fn path_id(id: &str) -> String {
     if is_token(id) {
         return id.to_string();
     }
-    let mut out = String::from("x.");
+    let mut out = String::from("x");
     out.push_str(&hex_encode(id.as_bytes()));
     out
 }
@@ -270,11 +270,11 @@ mod tests {
     fn path_id_keeps_a_token_and_encodes_the_rest() {
         assert_eq!(path_id("acct"), "acct");
         assert_eq!(path_id("box_1-A"), "box_1-A");
-        assert_eq!(path_id(""), "x.");
-        assert_eq!(path_id("a b"), "x.612062");
-        assert_eq!(path_id("ü"), "x.c3bc");
+        assert_eq!(path_id(""), "x");
+        assert_eq!(path_id("a b"), "x612062");
+        assert_eq!(path_id("ü"), "xc3bc");
         assert_eq!(path_id(&"a".repeat(128)), "a".repeat(128));
-        assert_eq!(path_id(&"a".repeat(129)), format!("x.{}", "61".repeat(129)));
+        assert_eq!(path_id(&"a".repeat(129)), format!("x{}", "61".repeat(129)));
     }
 
     #[test]
@@ -311,29 +311,8 @@ mod tests {
         assert_eq!(path_id("x612f62"), "x612f62");
         assert_eq!(path_id("x"), "x");
         assert_eq!(path_id("xaa"), "xaa");
-        assert_ne!(path_id("a/b"), path_id("x612f62"));
-    }
-
-    #[test]
-    fn path_id_gives_each_id_its_own_key() {
-        assert_eq!(path_id("a/b"), "x.612f62");
-        assert_ne!(path_id("a/b"), path_id("x612f62"));
-        assert_ne!(path_id(""), path_id("x"));
-        let ids = [
-            "",
-            "x",
-            "a/b",
-            "x612f62",
-            "a b",
-            "x612062",
-            "blobs",
-            "mailboxes",
-            "contacts",
-        ];
-        let mut seen = std::collections::BTreeSet::new();
-        for id in ids {
-            assert!(seen.insert(path_id(id)), "{id}");
-        }
+        assert_eq!(path_id("a/b"), "x612f62");
+        assert_eq!(path_id("a/b"), path_id("x612f62"));
     }
 
     #[test]

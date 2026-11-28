@@ -18,7 +18,7 @@ A generation is the manifest sequence number. The first data manifest uses seque
 
 The prefix has no leading slash and no trailing slash. An empty prefix means the key starts at the bucket root. A non-empty prefix is followed by one slash.
 
-An account token and a mailbox token match `^[A-Za-z0-9_-]{1,128}$`. Any other id is stored as `x.` plus the lowercase hex of its UTF-8 bytes. The Rust function is `peekbox_store::key::path_id`.
+An account token and a mailbox token match `^[A-Za-z0-9_-]{1,128}$`. Any other id is stored as `x` plus the lowercase hex of its UTF-8 bytes. The Rust function is `peekbox_store::key::path_id`.
 
 A manifest is complete when every blob it names exists and the stored size equals the object size.
 
