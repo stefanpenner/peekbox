@@ -1,53 +1,50 @@
 # resume-fork handoff
 
 Branch: resume-borrow
-Base: 8a946c23d5ba71164725d1f304d938c31e1894b3
-Reviewed code: e34282e5221e8e781a9960da9b68cc3e4bcc6cdb
-Code tip: 116bd7eef4dc599fb9e206e953a48ca4b80180ef
+Base: e587bca2c11e7ab32714ac1bb7f7ef162037b11d
+Reviewed code: 116bd7eef4dc599fb9e206e953a48ca4b80180ef
+Code tip: ec71ff94accb9b2cccb71cbb91e062d41dd89f33
 This note is the commit after that tip. It does not change the code.
 
-Before the fix, the probe returned token s6.
+Before the fix, the probe returned Fork.
 The rows on one tree are:
 
 - snapshot seq 1 parent 0
 - confirm seq 2 parent 1
-- delta seq 3 parent 1
-- confirm seq 4 parent 3
+- snapshot seq 3 parent 1 with no child
 - snapshot seq 5 parent 1
 - confirm seq 6 parent 5
 
-The delta has a child, so it is confirmed.
-`one_chain` did not read that delta. The test showed State s6, not Fork.
+The test panic was `expected the highest token, got Fork`.
+`one_chain` rejected every extra snapshot.
+A snapshot with no child is not confirmed.
 
-After the fix, that probe returns Fork.
-`one_chain` reads the whole tree.
-A delta with that parent and a child is a fork.
-A delta with no child is not a fork.
+After the fix, that probe returns token s4.
+`one_chain` ignores a snapshot that has no child.
+A second snapshot that has a child still returns Fork.
 
+The confirmed delta probe still returns Fork.
 The required chain still returns token s4.
-That chain is snapshot seq 1 parent 0 and confirm seq 2 parent 1.
-The next rows are snapshot seq 3 parent 1 and confirm seq 4 parent 3.
-The same chain on tree `mailboxes` still returns token s4.
+Snapshot seq 3 on that chain has confirm seq 4 as its child.
+A delta with no child still returns token s4.
 A second confirm at parent 1 still returns Fork.
-Two snapshots at parent 1 still return Fork.
-A delta with no child on that chain still returns token s4.
+Two snapshots that each have a child still return Fork.
 
 A mismatched account still returns s1, not evil.
 A mismatched mailbox still returns s1, not evil.
 The result still copies only the winning `JmapState`.
 
 `view.rs` was not edited.
-`a_confirmed_parent_snapshot_is_not_a_fork` in `view.rs` and `catalog.rs` was not edited.
 
 Test:
 
-- resume::tests::a_confirmed_delta_on_the_chain_parent_is_a_fork
+- resume::tests::a_snapshot_with_no_child_is_not_a_fork
 
 Commands use toolchain 1.98.1 and CARGO_TARGET_DIR=/Users/stef/.cache/cargo-target.
 RUSTC is /Users/stef/.rustup/toolchains/1.98-aarch64-apple-darwin/bin/rustc.
 The directory is crates/peekbox-store.
 
-- rustcheck . failed before the fix. The probe returned token s6.
+- rustcheck . failed before the fix. The probe returned Fork.
 - rustcheck . --clippy passed after the fix. fmt, clippy, and the crate tests were ok.
 - cargo clippy --offline --all-targets -- -D warnings -W clippy::pedantic passed.
 
