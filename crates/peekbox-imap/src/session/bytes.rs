@@ -21,8 +21,13 @@ pub(super) enum Step {
 
 /// Buffer and reply for one rejected literal.
 pub enum LiteralReject {
-    /// The bytes do not end a line.
-    Need(Vec<u8>),
+    /// The line is not ready.
+    Need {
+        /// Bytes that stay in the buffer.
+        buffer: Vec<u8>,
+        /// Bytes still due before the next command.
+        discard: usize,
+    },
     /// The buffer has no literal. The caller decodes a command.
     Pass(Vec<u8>),
     /// The literal is not a write.
@@ -65,37 +70,33 @@ impl<S: ReadStore> Session<S> {
         if self.discard == 0 {
             return false;
         }
-        let due = self.discard & CRLF_DUE != 0;
-        let mut left = self.discard & (CRLF_DUE - 1);
-        if left > 0 {
-            let take = left.min(self.buffer.len());
-            self.buffer.drain(..take);
-            left -= take;
+        let buffer = std::mem::take(&mut self.buffer);
+        match literal_reject(buffer, self.discard) {
+            LiteralReject::Need { buffer, discard } => {
+                self.buffer = buffer;
+                self.discard = discard;
+                true
+            }
+            LiteralReject::Pass(buffer) => {
+                self.buffer = buffer;
+                self.discard = 0;
+                false
+            }
+            LiteralReject::Bad { rest, discard } | LiteralReject::ReadOnly { rest, discard } => {
+                self.buffer = rest;
+                self.discard = discard;
+                discard != 0
+            }
         }
-        if left > 0 {
-            self.discard = left | if due { CRLF_DUE } else { 0 };
-            return true;
-        }
-        if !due {
-            self.discard = 0;
-            return false;
-        }
-        // Bytes before the command CRLF belong to this command.
-        if let Some(end) = command_crlf(&self.buffer) {
-            self.buffer.drain(..end);
-            self.discard = 0;
-            return false;
-        }
-        self.discard = CRLF_DUE;
-        true
     }
 
     fn step_command(&mut self, buffer: Vec<u8>) -> Step {
         let tag = command_tag(&buffer);
-        match literal_reject(buffer) {
+        match literal_reject(buffer, 0) {
             LiteralReject::Pass(buffer) => self.decode_command(buffer),
-            LiteralReject::Need(buffer) => {
+            LiteralReject::Need { buffer, discard } => {
                 self.buffer = buffer;
+                self.discard = discard;
                 Step::Need
             }
             LiteralReject::Bad { rest, discard } => self.reject_out(tag, rest, discard, false),
@@ -152,7 +153,12 @@ impl<S: ReadStore> Session<S> {
             LiteralReject::ReadOnly { rest, discard } => {
                 self.reject_out(parsed, rest, discard, true)
             }
-            LiteralReject::Need(buffer) | LiteralReject::Pass(buffer) => {
+            LiteralReject::Need { buffer, discard } => {
+                self.buffer = buffer;
+                self.discard = discard;
+                Step::Need
+            }
+            LiteralReject::Pass(buffer) => {
                 self.buffer = buffer;
                 Step::Need
             }
@@ -202,9 +208,13 @@ impl<S: ReadStore> Session<S> {
 /// Decide the buffer and the reply for one rejected literal.
 ///
 /// A sync literal does not wait. Bytes after its header are the next command.
-/// A non-sync body ends at the command CRLF. Bytes before that CRLF stay in the command.
+/// A non-sync body ends at the command CRLF. A later header stays in that command.
+/// `discard` is the count still due from an earlier literal.
 #[must_use]
-pub fn literal_reject(buffer: Vec<u8>) -> LiteralReject {
+pub fn literal_reject(buffer: Vec<u8>, discard: usize) -> LiteralReject {
+    if discard != 0 {
+        return resume_literal(buffer, discard);
+    }
     match open_literal(&buffer) {
         None => LiteralReject::Pass(buffer),
         Some(OpenReject {
@@ -287,6 +297,55 @@ fn open_literal(buffer: &[u8]) -> Option<OpenReject> {
     Some(due_crlf(at, buffer.len()))
 }
 
+fn resume_literal(mut buffer: Vec<u8>, discard: usize) -> LiteralReject {
+    let due = discard & CRLF_DUE != 0;
+    let mut left = discard & (CRLF_DUE - 1);
+    if left > 0 {
+        let take = left.min(buffer.len());
+        buffer.drain(..take);
+        left -= take;
+    }
+    if left > 0 {
+        return LiteralReject::Need {
+            buffer,
+            discard: left | if due { CRLF_DUE } else { 0 },
+        };
+    }
+    if !due {
+        return LiteralReject::Pass(buffer);
+    }
+    // The same scan as a new command. A later header is still this command.
+    match next_piece(&buffer, 0) {
+        Piece::Line { end } => {
+            let rest = buffer.split_off(end);
+            LiteralReject::Pass(rest)
+        }
+        Piece::None => LiteralReject::Need {
+            buffer,
+            discard: CRLF_DUE,
+        },
+        Piece::Header { .. } => match open_literal(&buffer) {
+            Some(OpenReject {
+                rest_from, discard, ..
+            }) => {
+                let rest = buffer.split_off(rest_from.min(buffer.len()));
+                if discard == 0 {
+                    LiteralReject::Pass(rest)
+                } else {
+                    LiteralReject::Need {
+                        buffer: rest,
+                        discard,
+                    }
+                }
+            }
+            None => LiteralReject::Need {
+                buffer,
+                discard: CRLF_DUE,
+            },
+        },
+    }
+}
+
 fn due_crlf(at: usize, len: usize) -> OpenReject {
     OpenReject {
         at,
@@ -327,13 +386,6 @@ fn next_piece(buffer: &[u8], from: usize) -> Piece {
     Piece::None
 }
 
-fn command_crlf(buffer: &[u8]) -> Option<usize> {
-    match next_piece(buffer, 0) {
-        Piece::Line { end } => Some(end),
-        Piece::None | Piece::Header { .. } => None,
-    }
-}
-
 fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {
     let end = buffer.iter().position(u8::is_ascii_whitespace)?;
     Tag::try_from(buffer[..end].to_vec()).ok()
@@ -341,7 +393,7 @@ fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {
 
 fn missed_literal(mut buffer: Vec<u8>) -> LiteralReject {
     let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
-        return LiteralReject::Need(buffer);
+        return LiteralReject::Need { buffer, discard: 0 };
     };
     buffer.drain(..=nl);
     LiteralReject::Bad {
@@ -451,9 +503,14 @@ mod tests {
     #[test]
     fn a_miss_with_no_newline_returns_need() {
         let buffer = b"A1 SEARCH {5}".to_vec();
-        let LiteralReject::Need(back) = missed_literal(buffer.clone()) else {
+        let LiteralReject::Need {
+            buffer: back,
+            discard,
+        } = missed_literal(buffer.clone())
+        else {
             panic!("need");
         };
+        assert_eq!(discard, 0);
         assert_eq!(back, buffer);
     }
 

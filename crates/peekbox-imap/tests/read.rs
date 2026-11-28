@@ -441,6 +441,18 @@ fn a_later_crlf_closes_the_command() {
 }
 
 #[test]
+fn a_later_literal_header_stays_in_the_command() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A0 SELECT INBOX\r\n");
+    must_contain(&cmd(&mut imap, "A1 SEARCH TEXT {5+}\r\nhello"), "A1 BAD");
+    let next = cmd(&mut imap, " TEXT {5+}\r\nworld\r\nA3 NOOP\r\n");
+    assert!(!next.contains("world"), "{next}");
+    must_contain(&next, "A3 OK");
+    let later = cmd(&mut imap, "A4 NOOP\r\n");
+    must_contain(&later, "A4 OK");
+}
+
+#[test]
 fn a_rejected_non_sync_body_drops_the_command_crlf() {
     let mut imap = session(two_mail_store());
     let bad = cmd(&mut imap, "A2 SEARCH TEXT {5+}\r\n");

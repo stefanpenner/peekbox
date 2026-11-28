@@ -18,8 +18,6 @@ use crate::wire;
 
 const MAX_LINE: usize = 1_048_576;
 const MAX_SASL: usize = 16 * 1024;
-/// Low 32 bits are body bytes still due. Bit 32 means the command CRLF is still due.
-const CRLF_DUE: usize = 1 << 32;
 
 /// What the socket loop records. None of these fields is a secret.
 #[derive(Clone, Copy)]
@@ -201,28 +199,24 @@ impl Gate {
         if self.discard == 0 {
             return false;
         }
-        let due = self.discard & CRLF_DUE != 0;
-        let mut left = self.discard & (CRLF_DUE - 1);
-        if left > 0 {
-            let take = left.min(self.buffer.len());
-            self.buffer.drain(..take);
-            left -= take;
+        let buffer = std::mem::take(&mut self.buffer);
+        match literal_reject(buffer, self.discard) {
+            LiteralReject::Need { buffer, discard } => {
+                self.buffer = buffer;
+                self.discard = discard;
+                true
+            }
+            LiteralReject::Pass(buffer) => {
+                self.buffer = buffer;
+                self.discard = 0;
+                false
+            }
+            LiteralReject::Bad { rest, discard } | LiteralReject::ReadOnly { rest, discard } => {
+                self.buffer = rest;
+                self.discard = discard;
+                discard != 0
+            }
         }
-        if left > 0 {
-            self.discard = left | if due { CRLF_DUE } else { 0 };
-            return true;
-        }
-        if !due {
-            self.discard = 0;
-            return false;
-        }
-        if let Some(at) = self.buffer.windows(2).position(|pair| pair == b"\r\n") {
-            self.buffer.drain(..at + 2);
-            self.discard = 0;
-            return false;
-        }
-        self.discard = CRLF_DUE;
-        true
     }
 
     fn step_command(&mut self) -> Action {
@@ -231,10 +225,11 @@ impl Gate {
             return Action::Need;
         }
         let tag = Self::tag_text(&buffer);
-        match literal_reject(buffer) {
+        match literal_reject(buffer, 0) {
             LiteralReject::Pass(buffer) => self.decode_command(buffer),
-            LiteralReject::Need(buffer) => {
+            LiteralReject::Need { buffer, discard } => {
                 self.buffer = buffer;
+                self.discard = discard;
                 Action::Need
             }
             LiteralReject::Bad { rest, discard } => {
@@ -700,6 +695,23 @@ mod tests {
         let end = String::from_utf8_lossy(&parts.push(b"\r\nA3 NOOP\r\n")).into_owned();
         assert!(!end.contains("* BAD"), "{end}");
         assert!(end.lines().any(|line| line.starts_with("A3 OK")), "{end}");
+    }
+
+    #[test]
+    fn a_later_literal_header_stays_in_the_command() {
+        let mut pre = gate();
+        let first =
+            String::from_utf8_lossy(&pre.push(b"A1 SEARCH TEXT {5+}\r\nhello")).into_owned();
+        assert!(first.contains("A1 BAD"), "{first}");
+        let next =
+            String::from_utf8_lossy(&pre.push(b" TEXT {5+}\r\nworld\r\nA3 NOOP\r\n")).into_owned();
+        assert!(!next.contains("world"), "{next}");
+        assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+        let later = String::from_utf8_lossy(&pre.push(b"A4 NOOP\r\n")).into_owned();
+        assert!(
+            later.lines().any(|line| line.starts_with("A4 OK")),
+            "{later}"
+        );
     }
 
     #[test]
