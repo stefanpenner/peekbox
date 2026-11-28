@@ -41,6 +41,7 @@ pub enum Resume {
 ///
 /// Parents are compared inside one tree. Two trees may both use parent 1. That is not a fork.
 /// A confirm and the next snapshot may share a parent. That pair is one chain.
+/// A delta with that parent and a child is a fork. A delta with no child is not.
 /// Two confirms that share a parent are a fork.
 ///
 /// # Errors
@@ -82,7 +83,7 @@ fn one_tree<'a>(rows: &[&'a ResumeRow]) -> Result<TreePick<'a>, Error> {
     if candidates.is_empty() {
         return Ok(TreePick::Empty);
     }
-    if shared_parent(&candidates) {
+    if shared_parent(&candidates, rows) {
         return Ok(TreePick::Fork);
     }
     let chosen = candidates
@@ -123,18 +124,18 @@ fn has_child(row: &ResumeRow, rows: &[&ResumeRow]) -> bool {
         .any(|other| other.parent == row.seq && other.seq != row.seq)
 }
 
-fn shared_parent(rows: &[&ResumeRow]) -> bool {
+fn shared_parent(candidates: &[&ResumeRow], tree: &[&ResumeRow]) -> bool {
     let mut seen = BTreeSet::new();
-    for row in rows {
+    for row in candidates {
         if !seen.insert(row.parent) {
             continue;
         }
-        let shared = rows
+        let shared = candidates
             .iter()
             .filter(|other| other.parent == row.parent)
             .count()
             > 1;
-        if shared && !one_chain(rows, row.parent) {
+        if shared && !one_chain(tree, row.parent) {
             return true;
         }
     }
@@ -151,7 +152,12 @@ fn one_chain(rows: &[&ResumeRow], parent: u64) -> bool {
         match row.kind {
             Kind::Confirm if confirm.is_none() => confirm = Some(*row),
             Kind::Snapshot if snapshot.is_none() => snapshot = Some(*row),
-            Kind::Confirm | Kind::Snapshot | Kind::Delta => return false,
+            Kind::Delta => {
+                if has_child(row, rows) {
+                    return false;
+                }
+            }
+            Kind::Confirm | Kind::Snapshot => return false,
         }
     }
     match (confirm, snapshot) {
@@ -301,6 +307,26 @@ mod tests {
         branched.push(row("f", 6, 1, Kind::Snapshot, Some("s6")));
         branched.push(row("g", 7, 6, Kind::Confirm, Some("s7")));
         assert_eq!(sync_state(&branched).unwrap(), Resume::Fork);
+
+        let mut loose = chain.to_vec();
+        loose.push(row("loose", 5, 1, Kind::Delta, None));
+        match sync_state(&loose).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s4"),
+            other => panic!("expected the chain token, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_confirmed_delta_on_the_chain_parent_is_a_fork() {
+        let rows = [
+            row("a", 1, 0, Kind::Snapshot, Some("s1")),
+            row("b", 2, 1, Kind::Confirm, Some("s2")),
+            row("c", 3, 1, Kind::Delta, None),
+            row("d", 4, 3, Kind::Confirm, Some("s4")),
+            row("e", 5, 1, Kind::Snapshot, Some("s5")),
+            row("f", 6, 5, Kind::Confirm, Some("s6")),
+        ];
+        assert_eq!(sync_state(&rows).unwrap(), Resume::Fork);
     }
 
     fn kind_from(value: &serde_json::Value) -> Kind {
