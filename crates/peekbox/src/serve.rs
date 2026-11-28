@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use peekbox_imap::Session;
+use peekbox_imap::{literal_reject, LiteralReject, Session};
 use peekbox_metrics::{ErrorKind as MetricError, Metrics};
 use peekbox_store::ReadStore;
 use rustls::ServerConfig;
@@ -456,7 +456,7 @@ fn store_reply(out: &[u8]) -> bool {
     let mut index = 0;
     while index < out.len() {
         if out[index] == b'{' {
-            if let Some(end) = literal_body_end(out, index) {
+            if let Some(end) = accepted_body_end(out, index) {
                 if end > out.len() {
                     return false;
                 }
@@ -483,33 +483,67 @@ fn line_is_store(line: &[u8]) -> bool {
     line.ends_with(b" NO store")
 }
 
-fn literal_body_end(out: &[u8], start: usize) -> Option<usize> {
-    let bytes = &out[start..];
-    if bytes.first() != Some(&b'{') {
+/// Low 32 bits are the body length. Bit 32 means the command CRLF is still due.
+const CRLF_DUE: usize = 1 << 32;
+
+fn accepted_body_end(out: &[u8], start: usize) -> Option<usize> {
+    let tail = &out[start..];
+    if tail.first() != Some(&b'{') {
         return None;
     }
-    let mut index = 1;
-    if index >= bytes.len() || !bytes[index].is_ascii_digit() {
+    let nl = tail.iter().position(|byte| *byte == b'\n')?;
+    let header = &tail[..=nl];
+    let len = accepted_len(header)?;
+    start.checked_add(header.len())?.checked_add(len)
+}
+
+fn accepted_len(header: &[u8]) -> Option<usize> {
+    if !header.ends_with(b"}\r\n") {
         return None;
     }
-    let mut length: usize = 0;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        let digit = usize::from(bytes[index] - b'0');
-        length = length.checked_mul(10)?.checked_add(digit)?;
-        index += 1;
-    }
-    if index < bytes.len() && bytes[index] == b'+' {
-        index += 1;
-    }
-    if index + 2 >= bytes.len()
-        || bytes[index] != b'}'
-        || bytes[index + 1] != b'\r'
-        || bytes[index + 2] != b'\n'
-    {
+    let (rest, discard) = open_reject(header.to_vec())?;
+    if !rest.is_empty() {
         return None;
     }
-    let body = start + index + 3;
-    body.checked_add(length)
+    let due = if discard == 0 {
+        let (again, due) = open_reject(non_sync_form(header)?)?;
+        if !again.is_empty() {
+            return None;
+        }
+        due
+    } else {
+        discard
+    };
+    body_len(due)
+}
+
+fn open_reject(buffer: Vec<u8>) -> Option<(Vec<u8>, usize)> {
+    match literal_reject(buffer, 0) {
+        LiteralReject::Bad { rest, discard } | LiteralReject::ReadOnly { rest, discard } => {
+            Some((rest, discard))
+        }
+        LiteralReject::Pass(_) | LiteralReject::Need { .. } => None,
+    }
+}
+
+fn non_sync_form(header: &[u8]) -> Option<Vec<u8>> {
+    let at = header.len().checked_sub(3)?;
+    let (prefix, close) = header.split_at_checked(at)?;
+    if close != b"}\r\n" {
+        return None;
+    }
+    let mut flipped = Vec::with_capacity(header.len() + 1);
+    flipped.extend_from_slice(prefix);
+    flipped.push(b'+');
+    flipped.extend_from_slice(close);
+    Some(flipped)
+}
+
+fn body_len(discard: usize) -> Option<usize> {
+    if discard & CRLF_DUE == 0 {
+        return None;
+    }
+    Some(discard & (CRLF_DUE - 1))
 }
 
 enum Chunk {
@@ -758,6 +792,19 @@ mod tests {
         let mut out = format!("* 1 FETCH (BODY[] {{{}}}\r\n", body.len()).into_bytes();
         out.extend_from_slice(body);
         out.extend_from_slice(b")\r\nA2 NO store\r\n");
+        note_store(&metrics, &out, "ada");
+        let text = metrics.render();
+        assert!(
+            text.contains("peekbox_errors_total{type=\"store\",account=\"ada\"} 1\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_length_past_u32_does_not_hide_a_store_reply() {
+        let metrics = Metrics::new();
+        let mut out = b"* 1 FETCH {4294967296}\r\n".to_vec();
+        out.extend_from_slice(b"A1 NO store\r\n");
         note_store(&metrics, &out, "ada");
         let text = metrics.render();
         assert!(
