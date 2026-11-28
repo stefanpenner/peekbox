@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use peekbox_imap::{literal_reject, LiteralReject, Session};
+use peekbox_imap::{literal_skip, Session};
 use peekbox_metrics::{ErrorKind as MetricError, Metrics};
 use peekbox_store::ReadStore;
 use rustls::ServerConfig;
@@ -483,9 +483,6 @@ fn line_is_store(line: &[u8]) -> bool {
     line.ends_with(b" NO store")
 }
 
-/// Low 32 bits are the body length. Bit 32 means the command CRLF is still due.
-const CRLF_DUE: usize = 1 << 32;
-
 fn accepted_body_end(out: &[u8], start: usize) -> Option<usize> {
     let tail = &out[start..];
     if tail.first() != Some(&b'{') {
@@ -493,57 +490,8 @@ fn accepted_body_end(out: &[u8], start: usize) -> Option<usize> {
     }
     let nl = tail.iter().position(|byte| *byte == b'\n')?;
     let header = &tail[..=nl];
-    let len = accepted_len(header)?;
+    let len = literal_skip(header)?;
     start.checked_add(header.len())?.checked_add(len)
-}
-
-fn accepted_len(header: &[u8]) -> Option<usize> {
-    if !header.ends_with(b"}\r\n") {
-        return None;
-    }
-    let (rest, discard) = open_reject(header.to_vec())?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let due = if discard == 0 {
-        let (again, due) = open_reject(non_sync_form(header)?)?;
-        if !again.is_empty() {
-            return None;
-        }
-        due
-    } else {
-        discard
-    };
-    body_len(due)
-}
-
-fn open_reject(buffer: Vec<u8>) -> Option<(Vec<u8>, usize)> {
-    match literal_reject(buffer, 0) {
-        LiteralReject::Bad { rest, discard } | LiteralReject::ReadOnly { rest, discard } => {
-            Some((rest, discard))
-        }
-        LiteralReject::Pass(_) | LiteralReject::Need { .. } => None,
-    }
-}
-
-fn non_sync_form(header: &[u8]) -> Option<Vec<u8>> {
-    let at = header.len().checked_sub(3)?;
-    let (prefix, close) = header.split_at_checked(at)?;
-    if close != b"}\r\n" {
-        return None;
-    }
-    let mut flipped = Vec::with_capacity(header.len() + 1);
-    flipped.extend_from_slice(prefix);
-    flipped.push(b'+');
-    flipped.extend_from_slice(close);
-    Some(flipped)
-}
-
-fn body_len(discard: usize) -> Option<usize> {
-    if discard & CRLF_DUE == 0 {
-        return None;
-    }
-    Some(discard & (CRLF_DUE - 1))
 }
 
 enum Chunk {

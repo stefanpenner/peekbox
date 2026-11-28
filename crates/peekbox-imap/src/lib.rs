@@ -17,7 +17,7 @@ pub mod section;
 pub mod seqset;
 
 pub use session::{
-    caps, id_reply, literal_header_end, literal_reject, missed_literal, needs_auth, serve_plain,
-    LiteralReject, Session,
+    caps, id_reply, literal_header_end, literal_reject, literal_skip, missed_literal, needs_auth,
+    serve_plain, LiteralReject, Session,
 };
 pub use wire::reply_line;

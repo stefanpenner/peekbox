@@ -257,6 +257,20 @@ pub fn literal_reject(buffer: Vec<u8>, discard: usize) -> LiteralReject {
     }
 }
 
+/// Return the body length to skip after one literal header.
+///
+/// A sync header and a non-sync header use that length.
+/// The slice is only that header.
+/// A length above 4294967295 is not a literal.
+#[must_use]
+pub fn literal_skip(header: &[u8]) -> Option<usize> {
+    let parsed = read_header(header)?;
+    if parsed.len != header.len() {
+        return None;
+    }
+    Some(usize::try_from(parsed.length).unwrap_or(usize::MAX))
+}
+
 struct OpenReject {
     at: usize,
     rest_from: usize,
@@ -526,7 +540,30 @@ fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_header_end, literal_reject, missed_literal, LiteralReject};
+    use super::{literal_header_end, literal_reject, literal_skip, missed_literal, LiteralReject};
+
+    #[test]
+    fn a_sync_header_skips_its_body() {
+        assert_eq!(literal_skip(b"{12}\r\n"), Some(12));
+        assert_eq!(literal_skip(b"{0}\r\n"), Some(0));
+        assert_eq!(literal_skip(b"{05}\r\n"), Some(5));
+    }
+
+    #[test]
+    fn a_non_sync_header_skips_its_body() {
+        assert_eq!(literal_skip(b"{12+}\r\n"), Some(12));
+        assert_eq!(literal_skip(b"{0+}\r\n"), Some(0));
+        assert_eq!(literal_skip(b"{05+}\r\n"), Some(5));
+        assert_eq!(literal_skip(b"{15+}\r\n"), Some(15));
+    }
+
+    #[test]
+    fn a_length_past_u32_is_not_a_skip() {
+        assert_eq!(literal_skip(b"{4294967295}\r\n"), Some(4_294_967_295));
+        assert_eq!(literal_skip(b"{4294967296}\r\n"), None);
+        assert_eq!(literal_skip(b"{5}"), None);
+        assert_eq!(literal_skip(b"{5}\n"), None);
+    }
 
     #[test]
     fn a_partial_zero_stays_in_the_rest() {

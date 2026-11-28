@@ -16,7 +16,7 @@ use peekbox_store::ReadStore;
 use crate::wire;
 
 use bytes::Step;
-pub use bytes::{literal_header_end, literal_reject, missed_literal, LiteralReject};
+pub use bytes::{literal_header_end, literal_reject, literal_skip, missed_literal, LiteralReject};
 pub use command::{id_reply, needs_auth};
 
 enum Phase {
