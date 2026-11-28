@@ -1,15 +1,14 @@
 # serve-p2 handoff
 
 Branch: serve-p2
-Base: 0dbe2cb26bcdf603f0bd6cd88e43f047487661e7
-Code tip: 09e6fc2e48412ef7fd05d98fc9e2c52bc9cb82ea
+Base: 5ed2540e
+Code tip: 88c48b67dbc844f15e78e2260eb0c8a3720ab21d
 This file is the branch tip commit. Its parent is the code tip.
+The branch was rebased onto master before the metrics fix.
 
 The TLS listener logs one accept error and accepts again.
 The plain listener does the same.
-The metrics listener still stops on one accept error.
-That loop is in crates/peekbox/src/http.rs.
-BLOCKED. This change does not edit that file.
+The metrics listener logs one accept error and accepts again.
 
 note_store counts a server reply that ends with ` NO store`.
 It does not count that text inside a message literal.
@@ -22,6 +21,9 @@ The store read still uses one std thread.
 The store call blocks.
 A Tokio context makes that call panic.
 The store trait is unchanged.
+
+Tests in crates/peekbox/src/http.rs:
+- one_accept_error_does_not_stop_the_metrics_listener
 
 Tests in crates/peekbox/src/serve.rs:
 - one_accept_error_does_not_stop_the_listener
