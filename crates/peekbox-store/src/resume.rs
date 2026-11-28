@@ -51,11 +51,7 @@ pub fn sync_state(rows: &[ResumeRow]) -> Result<Resume, Error> {
     }
     let mut winners = Vec::new();
     for name in names {
-        let group: Vec<ResumeRow> = rows
-            .iter()
-            .filter(|row| row.tree == name)
-            .cloned()
-            .collect();
+        let group: Vec<&ResumeRow> = rows.iter().filter(|row| row.tree == name).collect();
         match one_tree(&group)? {
             TreePick::Empty => {}
             TreePick::Fork => return Ok(Resume::Fork),
@@ -67,19 +63,19 @@ pub fn sync_state(rows: &[ResumeRow]) -> Result<Resume, Error> {
             .cmp(&right.written_unix)
             .then_with(|| right.key.cmp(&left.key))
     });
-    match chosen.and_then(|row| row.jmap_state) {
+    match chosen.and_then(|row| row.jmap_state.clone()) {
         Some(state) => Ok(Resume::State(state)),
         None => Ok(Resume::Empty),
     }
 }
 
-enum TreePick {
+enum TreePick<'a> {
     Empty,
     Fork,
-    Row(ResumeRow),
+    Row(&'a ResumeRow),
 }
 
-fn one_tree(rows: &[ResumeRow]) -> Result<TreePick, Error> {
+fn one_tree<'a>(rows: &[&'a ResumeRow]) -> Result<TreePick<'a>, Error> {
     let candidates = candidates(rows);
     if candidates.is_empty() {
         return Ok(TreePick::Empty);
@@ -98,14 +94,14 @@ fn one_tree(rows: &[ResumeRow]) -> Result<TreePick, Error> {
     Ok(TreePick::Row(chosen))
 }
 
-fn candidates(rows: &[ResumeRow]) -> Vec<ResumeRow> {
+fn candidates<'a>(rows: &[&'a ResumeRow]) -> Vec<&'a ResumeRow> {
     rows.iter()
+        .copied()
         .filter(|row| is_candidate(row, rows))
-        .cloned()
         .collect()
 }
 
-fn is_candidate(row: &ResumeRow, rows: &[ResumeRow]) -> bool {
+fn is_candidate(row: &ResumeRow, rows: &[&ResumeRow]) -> bool {
     if row.jmap_state.is_none() {
         return false;
     }
@@ -116,16 +112,16 @@ fn is_candidate(row: &ResumeRow, rows: &[ResumeRow]) -> bool {
     }
 }
 
-fn parent_is_present(row: &ResumeRow, rows: &[ResumeRow]) -> bool {
+fn parent_is_present(row: &ResumeRow, rows: &[&ResumeRow]) -> bool {
     row.parent < row.seq && rows.iter().any(|other| other.seq == row.parent)
 }
 
-fn has_child(row: &ResumeRow, rows: &[ResumeRow]) -> bool {
+fn has_child(row: &ResumeRow, rows: &[&ResumeRow]) -> bool {
     rows.iter()
         .any(|other| other.parent == row.seq && other.seq != row.seq)
 }
 
-fn shared_parent(rows: &[ResumeRow]) -> bool {
+fn shared_parent(rows: &[&ResumeRow]) -> bool {
     for (index, row) in rows.iter().enumerate() {
         if rows
             .iter()
