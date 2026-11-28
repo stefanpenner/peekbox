@@ -2,17 +2,16 @@
 
 use sha2::{Digest, Sha256};
 
-/// A safe token stays as itself. Every other id becomes `x` plus lowercase hex.
+/// A token stays as itself. Every other id becomes `x.` plus lowercase hex.
 ///
-/// A safe token matches `^[A-Za-z0-9_-]{1,128}$` and is not `x` plus an even run of
-/// lowercase hex. That second shape is the encoding, so a token with that shape is
-/// encoded again. Each distinct id then has one key.
+/// A token matches `^[A-Za-z0-9_-]{1,128}$`. The dot is outside that set, so the
+/// encoded form cannot equal a token.
 #[must_use]
 pub fn path_id(id: &str) -> String {
-    if is_token(id) && !is_encoded_form(id) {
+    if is_token(id) {
         return id.to_string();
     }
-    let mut out = String::from("x");
+    let mut out = String::from("x.");
     out.push_str(&hex_encode(id.as_bytes()));
     out
 }
@@ -249,14 +248,6 @@ fn is_token(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
 }
 
-/// `x` plus an even run of lowercase hex, including bare `x` for the empty id.
-fn is_encoded_form(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix('x') else {
-        return false;
-    };
-    rest.len() % 2 == 0 && is_hex(rest)
-}
-
 fn is_hex(text: &str) -> bool {
     text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -279,11 +270,11 @@ mod tests {
     fn path_id_keeps_a_token_and_encodes_the_rest() {
         assert_eq!(path_id("acct"), "acct");
         assert_eq!(path_id("box_1-A"), "box_1-A");
-        assert_eq!(path_id(""), "x");
-        assert_eq!(path_id("a b"), "x612062");
-        assert_eq!(path_id("ü"), "xc3bc");
+        assert_eq!(path_id(""), "x.");
+        assert_eq!(path_id("a b"), "x.612062");
+        assert_eq!(path_id("ü"), "x.c3bc");
         assert_eq!(path_id(&"a".repeat(128)), "a".repeat(128));
-        assert_eq!(path_id(&"a".repeat(129)), format!("x{}", "61".repeat(129)));
+        assert_eq!(path_id(&"a".repeat(129)), format!("x.{}", "61".repeat(129)));
     }
 
     #[test]
@@ -316,8 +307,16 @@ mod tests {
     }
 
     #[test]
+    fn path_id_keeps_every_legal_token() {
+        assert_eq!(path_id("x612f62"), "x612f62");
+        assert_eq!(path_id("x"), "x");
+        assert_eq!(path_id("xaa"), "xaa");
+        assert_ne!(path_id("a/b"), path_id("x612f62"));
+    }
+
+    #[test]
     fn path_id_gives_each_id_its_own_key() {
-        assert_eq!(path_id("a/b"), "x612f62");
+        assert_eq!(path_id("a/b"), "x.612f62");
         assert_ne!(path_id("a/b"), path_id("x612f62"));
         assert_ne!(path_id(""), path_id("x"));
         let ids = [

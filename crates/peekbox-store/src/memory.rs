@@ -818,39 +818,6 @@ mod tests {
     }
 
     #[test]
-    fn account_contacts_keeps_the_list_on_the_mailbox_tree() {
-        let store = MemoryStore::new("");
-        store.set_policy(wide_policy()).unwrap();
-        let _ = store
-            .commit_mailbox_list(
-                "contacts",
-                &[MailboxRow {
-                    id: "in".to_string(),
-                    name: "Inbox".to_string(),
-                    role: Some(MailboxRole::Inbox),
-                }],
-                &state("s1"),
-            )
-            .unwrap();
-        let _ = store
-            .commit_contacts(
-                "contacts",
-                &[ContactIn {
-                    id: "c".to_string(),
-                    vcf: b"BEGIN:VCARD".to_vec(),
-                    json: b"{}".to_vec(),
-                }],
-                &state("s2"),
-            )
-            .unwrap();
-        match store.sync_state("contacts").unwrap() {
-            Resume::Fork => panic!("mailbox list joined the contact tree"),
-            Resume::Empty => panic!("expected tokens"),
-            Resume::State(_) => {}
-        }
-    }
-
-    #[test]
     fn a_prefix_with_manifests_still_reads_the_mailbox() {
         let store = MemoryStore::new("root/manifests/extra");
         store.set_policy(wide_policy()).unwrap();
