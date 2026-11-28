@@ -79,6 +79,9 @@ impl<S: ReadStore> Session<S> {
         if self.logged_out() {
             return Vec::new();
         }
+        if matches!(self.phase, Phase::Idle) && self.pin_expired() {
+            return self.end_for_pin();
+        }
         self.buffer.extend_from_slice(input);
         let mut out = Vec::new();
         loop {
