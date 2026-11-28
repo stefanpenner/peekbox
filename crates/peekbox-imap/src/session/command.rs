@@ -166,6 +166,9 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn begin_idle(&mut self, tag: &Tag<'_>) -> Vec<u8> {
+        if self.selected.is_none() {
+            return wire::bad(tag, "not selected");
+        }
         let Ok(owned) = Tag::try_from(tag.as_ref().to_string()) else {
             return wire::bad(tag, "idle");
         };
@@ -226,7 +229,7 @@ impl<S: ReadStore> Session<S> {
         let pattern = format!("{}{wild}", names::mailbox_text(reference));
         let mut out = Vec::new();
         for item in &boxes {
-            if names::wild_match(&pattern, &item.wire) {
+            if list_hit(&pattern, item) {
                 out.extend(list_data(&item.wire, lsub));
             }
         }
@@ -275,12 +278,15 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = &self.selected else {
             return wire::bad(tag, "not selected");
         };
-        let mails = match mail::load_mails(
+        let ranges = crate::seqset::from_sequence_set(set);
+        let mails = match mail::load_mails_in_set(
             &self.store,
             &selected.account,
             &selected.mailbox_id,
             Some(&selected.pin),
             fetch_needs_blob(spec),
+            &ranges,
+            uid,
         ) {
             Ok(mails) => mails,
             Err(err) => return no_store(tag, &err),
@@ -576,6 +582,34 @@ fn root_fallback(lsub: bool) -> Vec<u8> {
     }
 }
 
+fn list_hit(pattern: &str, item: &names::BoxName) -> bool {
+    if names::wild_match(pattern, &item.wire) {
+        return true;
+    }
+    if !item.inbox {
+        return false;
+    }
+    // The inbox leaf matches in any ASCII case. Other names stay case sensitive.
+    let Some(folded) = inbox_pattern(pattern) else {
+        return false;
+    };
+    names::wild_match(&folded, &item.wire)
+}
+
+fn inbox_pattern(pattern: &str) -> Option<String> {
+    let (prefix, leaf) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    if !leaf.eq_ignore_ascii_case("INBOX") || leaf == "INBOX" {
+        return None;
+    }
+    if !prefix.is_empty() {
+        return Some(format!("{prefix}/INBOX"));
+    }
+    if pattern.starts_with('/') {
+        return Some("/INBOX".to_string());
+    }
+    Some("INBOX".to_string())
+}
+
 fn list_data(wire_name: &str, lsub: bool) -> Vec<u8> {
     let Ok(mailbox) = Mailbox::try_from(wire_name.to_string()) else {
         return Vec::new();
@@ -640,7 +674,7 @@ fn charset_ok(charset: Option<&Charset<'_>>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use peekbox_store::{
@@ -902,5 +936,240 @@ mod tests {
         assert_eq!(super::store_text(&err), "store");
         assert_eq!(err.kind(), ErrorKind::Shrunk);
         assert_eq!(take_kind(), Some(ErrorKind::Shrunk));
+    }
+
+    struct BlobCount {
+        inner: MemoryStore,
+        hits: Arc<AtomicUsize>,
+    }
+
+    impl BlobCount {
+        fn new(inner: MemoryStore, hits: Arc<AtomicUsize>) -> Self {
+            Self { inner, hits }
+        }
+    }
+
+    impl ReadStore for BlobCount {
+        fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+            self.inner.list_manifests(account, mailbox)
+        }
+
+        fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.inner.load_manifest(key)
+        }
+
+        fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+            self.inner.head_blob(hash)
+        }
+
+        fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            self.inner.get_blob(hash)
+        }
+
+        fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, Error> {
+            self.inner.load_mailbox_list(account)
+        }
+    }
+
+    fn open_store() -> MemoryStore {
+        let store = MemoryStore::new("");
+        store
+            .set_policy(Policy {
+                compact_every_commits: 100,
+                compact_every_secs: u64::MAX / 4,
+                prune_interval_secs: u64::MAX / 4,
+                retention_secs: 100,
+                max_pin_secs: 10,
+            })
+            .expect("policy");
+        store
+    }
+
+    fn commit_rows(store: &MemoryStore, account: &str, token: &str, rows: &[MailboxRow]) {
+        let state = JmapState::new(token, "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox_list(account, rows, &state)
+            .expect("list");
+    }
+
+    fn inbox_row() -> MailboxRow {
+        MailboxRow {
+            id: "inbox".to_string(),
+            name: "Inbox".to_string(),
+            role: Some(MailboxRole::Inbox),
+        }
+    }
+
+    fn sent_row() -> MailboxRow {
+        MailboxRow {
+            id: "sent".to_string(),
+            name: "Sent".to_string(),
+            role: None,
+        }
+    }
+
+    fn mail_in(id: &str, flags: &[&str], body: &[u8]) -> MailIn {
+        MailIn {
+            jmap_id: id.to_string(),
+            flags: flags.iter().map(|flag| (*flag).to_string()).collect(),
+            internaldate: "2026-11-27T00:00:00Z".to_string(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn search_line(text: &str) -> &str {
+        text.lines()
+            .find(|line| line.starts_with("* SEARCH"))
+            .unwrap_or(text)
+            .trim()
+    }
+
+    #[test]
+    fn idle_without_a_selected_mailbox_is_bad() {
+        let mut imap = Session::authenticated(mailbox(), accounts());
+        let idle = push(&mut imap, "A1 IDLE\r\n");
+        assert!(idle.contains("A1 BAD"), "{idle}");
+        assert!(idle.contains("not selected"), "{idle}");
+        assert!(!idle.contains("idling"), "{idle}");
+        let next = push(&mut imap, "A2 NOOP\r\n");
+        assert!(next.contains("A2 OK"), "{next}");
+        assert!(imap.poll_idle().is_empty());
+    }
+
+    #[test]
+    fn list_matches_inbox_in_any_ascii_case() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row(), sent_row()]);
+        let mut imap = Session::authenticated(store, accounts());
+        let lower = push(&mut imap, "A1 LIST \"\" \"inbox\"\r\n");
+        assert!(lower.contains("INBOX"), "{lower}");
+        assert!(!lower.contains("Sent"), "{lower}");
+        assert!(lower.contains("A1 OK"), "{lower}");
+        let mixed = push(&mut imap, "A2 LIST \"\" \"InBoX\"\r\n");
+        assert!(mixed.contains("INBOX"), "{mixed}");
+        assert!(!mixed.contains("Sent"), "{mixed}");
+        let upper = push(&mut imap, "A3 LIST \"\" \"INBOX\"\r\n");
+        assert!(upper.contains("INBOX"), "{upper}");
+        assert!(!upper.contains("Sent"), "{upper}");
+        let lsub = push(&mut imap, "A4 LSUB \"\" \"inbox\"\r\n");
+        assert!(lsub.contains("INBOX"), "{lsub}");
+        assert!(!lsub.contains("Sent"), "{lsub}");
+        let sent_lower = push(&mut imap, "A5 LIST \"\" \"sent\"\r\n");
+        assert!(!sent_lower.contains("Sent"), "{sent_lower}");
+        assert!(!sent_lower.contains("INBOX"), "{sent_lower}");
+        assert!(sent_lower.contains("A5 OK"), "{sent_lower}");
+        let sent = push(&mut imap, "A6 LIST \"\" \"Sent\"\r\n");
+        assert!(sent.contains("Sent"), "{sent}");
+        assert!(!sent.contains("INBOX"), "{sent}");
+    }
+
+    #[test]
+    fn list_folds_only_the_inbox_leaf() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        commit_rows(&store, "other", "s1", &[inbox_row()]);
+        let mut imap = Session::authenticated(store, vec!["acct".to_string(), "other".to_string()]);
+        let hit = push(&mut imap, "A1 LIST \"acct/\" \"inbox\"\r\n");
+        assert!(hit.contains("acct/INBOX"), "{hit}");
+        assert!(!hit.contains("other/INBOX"), "{hit}");
+        let wrong_account = push(&mut imap, "A2 LIST \"\" \"ACCT/inbox\"\r\n");
+        assert!(!wrong_account.contains("acct/INBOX"), "{wrong_account}");
+        assert!(!wrong_account.contains("other/INBOX"), "{wrong_account}");
+        let other = push(&mut imap, "A3 LIST \"\" \"other/InBoX\"\r\n");
+        assert!(other.contains("other/INBOX"), "{other}");
+        assert!(!other.contains("acct/INBOX"), "{other}");
+    }
+
+    #[test]
+    fn search_seen_does_not_match_keyword_seen() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        let state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[
+                    mail_in("A", &[r"\Seen"], b"Subject: One\r\n\r\nseen\r\n"),
+                    mail_in("B", &["Seen"], b"Subject: Two\r\n\r\nkeyword\r\n"),
+                ],
+                &state,
+            )
+            .expect("mail");
+        let mut imap = Session::authenticated(store, accounts());
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let seen = push(&mut imap, "A2 SEARCH SEEN\r\n");
+        assert_eq!(search_line(&seen), "* SEARCH 1", "{seen}");
+        let keyword = push(&mut imap, "A3 SEARCH KEYWORD Seen\r\n");
+        assert_eq!(search_line(&keyword), "* SEARCH 2", "{keyword}");
+        let lower = push(&mut imap, "A4 SEARCH KEYWORD seen\r\n");
+        assert_eq!(search_line(&lower), "* SEARCH 2", "{lower}");
+        let unseen = push(&mut imap, "A5 SEARCH UNSEEN\r\n");
+        assert_eq!(search_line(&unseen), "* SEARCH 2", "{unseen}");
+    }
+
+    #[test]
+    fn body_fetch_reads_a_blob_only_inside_the_sequence_set() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        let state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[
+                    mail_in("A", &[], b"Subject: One\r\n\r\nfirst-body\r\n"),
+                    mail_in("B", &[], b"Subject: Two\r\n\r\nsecond-body\r\n"),
+                    mail_in("C", &[], b"Subject: Three\r\n\r\nthird-body\r\n"),
+                ],
+                &state,
+            )
+            .expect("mail");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let mut imap = Session::authenticated(BlobCount::new(store, Arc::clone(&hits)), accounts());
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let flags = push(&mut imap, "A2 FETCH 1:3 FLAGS\r\n");
+        assert!(flags.contains("A2 OK"), "{flags}");
+        assert!(flags.contains("FLAGS"), "{flags}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let one = push(&mut imap, "A3 FETCH 2 BODY[]\r\n");
+        assert_eq!(body_hits(&one), 1, "{one}");
+        assert!(one.contains("A3 OK"), "{one}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{one}");
+        let uids = push(&mut imap, "A4 FETCH 1 (UID)\r\n");
+        assert!(uids.contains("A4 OK"), "{uids}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{uids}");
+        let uid = uid_text(&uids);
+        let by_uid = push(&mut imap, &format!("A5 UID FETCH {uid} BODY[]\r\n"));
+        assert_eq!(body_hits(&by_uid), 1, "{by_uid}");
+        assert!(by_uid.contains("A5 OK"), "{by_uid}");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "{by_uid}");
+        let all = push(&mut imap, "A6 FETCH 1:* BODY[]\r\n");
+        assert_eq!(body_hits(&all), 3, "{all}");
+        assert!(all.contains("A6 OK"), "{all}");
+        assert_eq!(hits.load(Ordering::SeqCst), 5, "{all}");
+    }
+
+    fn body_hits(text: &str) -> usize {
+        ["first-body", "second-body", "third-body"]
+            .into_iter()
+            .filter(|body| text.contains(body))
+            .count()
+    }
+
+    fn uid_text(text: &str) -> String {
+        let line = text.lines().find(|line| line.contains("UID")).expect("uid");
+        line.split("UID")
+            .nth(1)
+            .expect("uid field")
+            .split_whitespace()
+            .next()
+            .expect("uid number")
+            .trim_end_matches(')')
+            .to_string()
     }
 }
