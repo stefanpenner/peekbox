@@ -1,0 +1,12 @@
+{
+  "retained_seq": 10,
+  "retention_secs": 100,
+  "now_unix": 1000,
+  "records": [
+    {"key": "9-800", "seq": 9, "written_unix": 800, "age": 200, "selected": true},
+    {"key": "9-950", "seq": 9, "written_unix": 950, "age": 50, "selected": false},
+    {"key": "10-100", "seq": 10, "written_unix": 100, "selected": false},
+    {"key": "11-100", "seq": 11, "written_unix": 100, "selected": false},
+    {"key": "1-0", "seq": 1, "written_unix": 0, "selected": true}
+  ]
+}

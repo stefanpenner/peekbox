@@ -1,0 +1,8 @@
+# The machine `cc` is Zig. libFuzzer and ASan need the Apple linker.
+[target.aarch64-apple-darwin]
+linker = "/usr/bin/clang"
+
+[env]
+CC = { value = "/usr/bin/clang", force = true }
+CXX = { value = "/usr/bin/clang++", force = true }
+SDKROOT = { value = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk", force = true }

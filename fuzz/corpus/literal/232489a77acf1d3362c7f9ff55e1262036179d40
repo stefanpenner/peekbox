@@ -1,0 +1,29 @@
+{
+  "newest": {
+   "a", "seq": 1, "xparenŒÝÅßÏÓßßkind": "delta"},
+      {
+        "key": "b",
+        "seq": 2,
+        "parent": 1,
+        "kind": "confirm",
+        "email": "s2",
+        "mailbox": "m1",
+        "contact_card": "c1",
+        "address_book": "a1"
+      },
+      {
+        "key": "d",
+        "seq": 4ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ,
+        "parent"mail": "s4",
+      "mailbox": "m1",
+      "contact_card": "c1",
+      "address ;_book": "a0"
+    }
+  },
+  "fork": {
+    "extra": {"k 3, "p0arent": 1, "kind": "confirm"},
+    "result": "fork"
+  },
+  "delta_only": {"result": "none"},
+  "empty": {"result": "none"}
+}

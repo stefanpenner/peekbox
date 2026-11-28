@@ -1,0 +1,16 @@
+A001 C
+A011 FEUCH 1 BODY[]
+A012 FETC * BODY2PEEK[1]<0.4>
+¡¡¡¡¡¡¡¡A1 store
+BOXñ
+A2ÚﬂπETCH * BODY2PEEK1]R)
+A016 SEARCH TEXT helÏo
+A0¡¡¡¡¡¡¡ore
+BOXñ
+A2ˇ1]R)
+A016 SEARCH TEXT helÏo
+A0¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡¡A>>>¡¡¡A- store
+BOXñ FETCH * BODY2PEE+[1]<1.4>
+¡¡¡¡¡¡¡¡A1 store *ARCH TEXT {5+}
+hello
+A025 LOGOUT

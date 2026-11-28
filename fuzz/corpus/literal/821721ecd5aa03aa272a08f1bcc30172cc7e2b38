@@ -1,0 +1,10 @@
+A001 CAPABILITY
+A002 NOOP
+A003 ID ("nnnnnnnnnnnn~nnnnnnnnnnnnnnnnnnnnnn?nnnnnnnnnnnnnnnnnnnnnnnnnnnnn0nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnname" "fnnnnnnnnnCAPABILITY
+A003 NOOP
+A003 ID ("nnnnnnnnnnnn~nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnname" "fnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnname" "fuzz")
+A004 NAMESPACE
+A005 LIST "" "*"
+A00 TY
+A002 NOOP
+A003 ID ("nnnnnnnnnnnn~nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnT "5 LIST RECENT UIDNEXT [1UID$VALID]<ITY 0.

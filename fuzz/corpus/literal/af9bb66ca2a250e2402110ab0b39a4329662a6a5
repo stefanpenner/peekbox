@@ -1,0 +1,14 @@
+{
+  "body": "abcdef",
+  "cases"þ, "count": 2, "slice": "cd"},
+SEARCH CHARSET UTF-8 NOT SEEN
+A018 CHECK
+A019 IDLE
+DONE
+A020 CLOSE
+A021 UNSELECT
+A022 APPEND INBOX {8}
+abcdefghA023 LO{
+  "body": "abcdef",
+  "cases"þ: [
+    {"star&":G 2, IN "{4

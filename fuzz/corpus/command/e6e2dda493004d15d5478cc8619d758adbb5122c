@@ -1,0 +1,15 @@
+A*"
+Ah07 STATUS INBOX (MESSAGES RECENT UIDN+XT UIDVALIDITY UNSEEN0 08A
+)SELECT INBOX
+A009 EXAMINE ÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐÐINADER)
+A016 SEARCH TEXT jello
+A017 UID SEARCH CHARSET UTF-8 NOT SEEN
+A017 CHECK
+A019 IDLE
+DONE
+A020 CLOSE
+A021 UNSELECT
+A022 APPEND INBOX {8}
+abcdefghA023 LOGIN {4TEXT {5+}
+hello
+A025 LOGOUT1 Mo v}®

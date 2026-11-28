@@ -1,0 +1,44 @@
+SE{
+  "count": 3,
+  "uids": [14, 20, 30],
+  "cases": [
+   
+A0 9  20, 30],
+  "cases": [
+   
+A019 I DLE
+ÿÿÿdDONE§ß
+A0[]
+A012 FETCH 1GIN {4}
+user {4}
+pass
+A1T024 SEARCH TEXT {5+}
+hellE BODY ùODYSTRUCTURE)
+
+A012 FE
+011 FETCH 1 BO›››››››Y
+A007 RTATUP
+0003 IEY[CH CHARSET UTF,9 NOT]
+A012 FETCH 1 GIN {4}
+user»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»» {4}
+pass
+A024 SEARCH TEXT {5+}
+hellE BODY ùODYSTRUCTURE)
+A01LOGOULOSE
+A021 UNSELECT
+A0A012 FETCH 2GIN IN {4}
+user {4}
+pass
+A024 SEARCH TEXT {5+}
+hellE BODY ùODYSTRUCTURE)
+A01LOGOULOSE
+A021 UNSELECT
+A0A012 FETCH 1GIN {4}
+user {4}
+pass
+A024 SEARCH TEXT {5+}
+hellE BODY ùODYSTRUCTUSEEN
+A018 RE)C
+A01LOGOULOSE
+A021 ####LECT
+A022

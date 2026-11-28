@@ -1,0 +1,17 @@
+A001 CAPABILITY
+A002 NOOP
+A003 ID ("name" 
+z)z0"A04 NAMESPACE
+A005 LIST "" "*"
+A006 LEXT hello
+A017 UID SEARCH CHARSET UÔF-8 NOT SEEN
+A018 CHECK
+A019 IDLE
+DONE
+A020 ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ
+ÿÿÿÿÿÿÿÿÿÿÿÿÿ8  A019 IDLE
+DONE
+A020 ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ
+ÿÿÿÿÿÿÿÿÿÿÿÿÿ8  CHECK
+A019 IDÿÿÿÿÿÿÿÿÿÿÿÿello
+A025 LOGOUT

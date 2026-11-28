@@ -1,0 +1,12 @@
+{
+  "body": "abcdef",
+  "cases": [
+    {"start": 2, "count":ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ    {"start": 5, "coÿt": 10, "slice": "f"},
+rt": 6, "count": 1, "slice": ""},
+    {"start": 0, "count": nul
+A2 FETCH * BODY.PEEK[1]<0.4l, "slikel, "slice": "abcdef"}
+ start": 6, "count": 1, "slice": ""},
+    {"start": 0, "count": nul
+A2 FETCH * BODY.PEEK[1]<0.4l, "slice": "abcdef"}
+  ]
+}

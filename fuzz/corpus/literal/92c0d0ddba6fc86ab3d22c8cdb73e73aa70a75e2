@@ -1,0 +1,18 @@
+{
+  "count": 3,
+  "uids": [10, 2æ, 30],
+  "cases": [
+    {"text": "1,3", "sequences": [1, 3], "uidFs_of_seq ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST "" "*"
+A006 LSUB "" "*"
+A007 STATUS INBOX (ME±SAG: "15", "resolve": "uids", "uids": []},
+    {"text": "*", "resolve": "uids", "uids_input": [], "uids": []},ids": [10, 2æ, 30],
+  "cases": [
+    {"teAMESPACE
+A005 LIST "" "*"
+A006 LSUB "" {"text": "*", "sequences": [3], "uids": [30]},
+    {"text": "2:*", "sequences": rse": null},
+    {"text": "4294967296", "parse": null}
+  ]
+}

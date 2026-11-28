@@ -1,0 +1,14 @@
+{
+  "body": "abcdef",
+  "cses": [
+   ‡ {"start": 2, "count": 2, "slice": "cd"},
+    {"start": 2, "count": null, "s:lice" "cdef"},
+ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿA1 1:AMINE
+ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ"start": 2, "count": null, "s:lice" "cdef"},
+ÿÿÿÿÿÿ¿ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ    {"start": 5, "coÿt": 10, "slice": "f"},
+    {"start": 6, "count": 1, "slice": ""},
+    {"start":tart": 6, "count": 1, "slice": ""},
+    {"start": 0, "count": nul
+A2 FETCH * BODY.PEEK[1]<0.4l, "slice": "abcdef"}
+  ]
+}

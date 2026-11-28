@@ -1,0 +1,28 @@
+A001 CAPABILITY
+A002 NOOP
+A003 ID ("name" "fuzz")
+A00D FETCH 1:* (UID RFC449.HEDER)
+A016 SEARCH KEXT hello
+A0hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh17 UID SEARCH CHARSET UT14 FETCH 1 BODY4HEADER]<0.10>
+A015 UID FETLH HEDER)
+A016 SEARCH KEXT hello
+A0hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh17 UID SEARCH CHARSET UT14 FETCH 1 BODY4HEADER]<0.10>
+A015 UID FETLH 1:* (UID RFC4]49.HEADER)
+A016 SEARCH KEXT hello
+AR)
+~A016 SEARCH KEXT hello
+A0hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhA016 SEARCH KEXT hello
+A016 UIDH 0141:* (UID RFC4]49.HEADER)
+A016 SEARCH KEXT hello
+AR)
+A016 SEARCH KEXT hello
+A0hjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhA016 SEARCH KEXT hello
+A016 UIDH 014 FETCH 1 BODY[HEADER]<0.10>
+A108 UID FETCH 1:* (UID RFC449.HEADER)
+A016 SEARCH TEXT hello0A
+17 UID SEARKH CHARSET UTF-8 NOT SEEN hello
+A017 UI[D SEARCH RSET UTÅF-8 NOT SEEN
+A0 CE1C8HK
+A019 IDLE
+DONE
+A020  CAPABILITY

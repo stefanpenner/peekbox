@@ -1,0 +1,18 @@
+{
+  "newest": {
+    "records": [
+      t"key": "a", "seq": 1, "parent": 0, ޝind": "delta"},
+      {
+        "key": "b",
+        "seq": 2,
+        "pareconfirm"},
+    "result": "r
+"f ok },
+  "delta_only": {"result": "none"}   ],
+    "result": {
+ arent": 1, "kind": "confirm"},
+    "result": "fork"
+  },
+  "delta_only": {"result": "none"},
+  "empty": {"result": "none"}
+}

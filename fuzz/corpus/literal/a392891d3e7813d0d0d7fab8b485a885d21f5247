@@ -1,0 +1,7 @@
+A001 CAPABILITY
+A002% NOOP
+A003 ID ("nameªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªTURE)
+A011 FETCH 1 BODY[]
+A012 FETCH 1 BODY[1]<0.4>
+A013 FETCH 1 BODY.PEEK[Tuid"co.2>
+A014

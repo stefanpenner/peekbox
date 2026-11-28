@@ -1,0 +1,37 @@
+[package]
+name = "peekbox-imap-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+peekbox-imap = { path = "../crates/peekbox-imap" }
+peekbox-store = { path = "../crates/peekbox-store" }
+
+[[bin]]
+name = "command"
+path = "fuzz_targets/command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "section"
+path = "fuzz_targets/section.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "literal"
+path = "fuzz_targets/literal.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

@@ -1,0 +1,15 @@
+A001 CAPA€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€BILITY
+A002 NOOP
+A003 ID ("name" "fuzz")
+A004 NAMESPACE
+A023 LIST "" "*"DNEXT UIDVALIDITY UNSEEN)
+A008 SELECT INBOX
+A009 EXAMINE INBOX
+A010 FETCH 1 (FLAGS U
+abcdefghA06 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UTF-8 NOT SEEN
+A018 HECииииииииииииииииииииииииииииииииииии"
+A007 STATUS 21 UNSELECT
+A022 APPEND INBOX {8}
+abcde
+aї

@@ -1,0 +1,23 @@
+A1 0:AMIA001 CAPABIL••••••2 FETC’’“’01 CAPABIL••••••2 FETC’’“’™’’’’’’’’’’’’’’’’’’’’’’’’LECTà¶±½°H TEXT hello
+A017 UID SEARCH CHARSET UTFÓÇß±°«ß¦EENŠA018 CHECK
+17 UID SEARCH CHARSET UTFÓÇß±°«ß¦EENŠA018 CHECK
+A019 IDLE
+DONEINE INADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UT’’’’’’’’’’’’’’’’’’LECTà¶±½°H TEXT hello
+A017 UID SEARCH CHARSET UTFÓÇß±°«ß¦EENŠA018 CHECK
+A019 IDLE
+DONEINE INADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UTF-8 NOT SEEN
+A01GIN {4}A019 IDLE
+DONEINE INADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UT™’’’’’’’’’’’’’’’’’’’’’’’’LECTà¶±½°H TEXT hello
+A017 UID SEARCH CHARSET UTFÓÇß±°«ß¦EENŠA018 CHECK
+A019 IDLE
+DONEINE INADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UTF-8 NOT SEEN
+A01GIN {4}
+user {

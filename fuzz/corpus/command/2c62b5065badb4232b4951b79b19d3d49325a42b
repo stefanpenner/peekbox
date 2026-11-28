@@ -1,0 +1,5 @@
+A1 1:AMIA001 CAPABIL•••••••••••••A012 FETCH 1 BODY[’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’’
+A015 UID FETCH SELECT
+A022 APPEFD INBOX {8}
+abcdefghA023 LOGIN {4}
+user {

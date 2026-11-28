@@ -1,0 +1,13 @@
+A081ID ("name" "fuzz~")
+A004 NAMECSEPA
+A0L5 0IST "" "*"
+A006 LSU B"" "*"
+A007 STATUS INBOX (MESSAGES RECšššššššššššššTY
+A002 NOOP
+A003 ID ("name" "fuzz1")
+A004 NAMESPACE
+A005 LIST "" "*"
+A006 LSU B"" "*"
+A007 STATUS INBOX (MESSAGES RECšššššššššššššššššššššššššššššššššššIÎBOX {<}EXT[{5+}
+hello
+A026 LOGOUT

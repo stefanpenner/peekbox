@@ -1,0 +1,25 @@
+A001 CAPABILITY
+A002 NOOP
+A0010>3 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST NALD NOOPATE A001 CAPABILITY
+A002 NOOP
+A0010>3 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST NA¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶LITY
+A002 NOOP
+A0010>3 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST NALD NOOPATE A001 CAPABILITY
+A002 NOOP
+A0010>3 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST NA¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶LDATE A001 CAPABILITY
+A00¶¶¶¶¶¶¶¶¶R¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶¶.LDATE A001 CAPABILITY
+A002 NOOPA001 CAPABILITY
+A002 NOO
+A003 I01 CAPABILITY
+A002 NOOPA001 CAPABILITY
+A002 NOO
+A003 IDP
+A00 

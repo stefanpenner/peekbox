@@ -1,0 +1,56 @@
+A0í01 CAPAFILITY
+A002 NOOP
+SELECT INBOX
+A009 EXAMINE INBOX
+A0ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿLÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ<2.2>
+A014 FETCH 1 BFILITY
+A002~NOOP
+SELECT INBOX
+A009 EXAMINE INBOX
+A0ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿLÿÿÿÿÿÿÿÿÿÿßÿÿÿÿÿÿÿÿÿCH /:* (UID RFC822.HEADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UTF-8 TO NSEENpass
+A024Û¬EARCH TEXT {5+}
+hello
+A025 L RFC822.HEADE««««««««««23 L.GIN {4}
+user {4}
+pass
+A024Û¬EARCH TEXT {5+}
+hello
+A025 L RFC822.HEADER)
+A016 SEARCH TEXT@hello
+A017 UID SEARCH CHARSET UTF-8 TO NSEEN
+A018 CHECK
+¿Ð19 IDLE
+DONE}
+user {4}
+pass
+A024Û¬EARCH TEODY[HEADER]<ÌÑÎÏÁòõ¾015 UID FETCH /:* (UID RFC823.HEADER)
+A016 SEARCH TEXT hello
+A017 UID SEARCH CHARSET UTF-8 TO NSEEN
+A018 CHECK
+A019 IDLE
+D««««««««««23 LOGIN {4}
+user {4}
+pass
+A024Û¬EARCH TEXT {5+}
+hello
+A02Ëß³ßRFC822.HEADE««««««««««23 LOGIN {4}
+user {4}
+pass
+A024Û¬EARCH TEXT {5+}
+hello
+A025 L RFC822.HEADER)
+A016 SEARCH TEXT@hello
+A017 UID SEARCH CHARSET UTF-8 TO NSEEN
+A018 CHECK
+A019 IDLE
+DONE
+A021 CLO­º
+A021 UNSELECT
+A02''''''''''''''''''''''defghA5«««««««««««««««««««««««««««««««««««23 LOGIN {4}
+user {4}
+pass
+A024Û¬EARCH TEXT {5+}
+hello
+A025 LOGOUT

@@ -1,0 +1,17 @@
+{
+  "uA1CH 1 BODY[1]<0CH 1 BODY[1]<0>
+.4A013 FETCH 1 BODY.PEEK[TEX{
+  "bA001 CAPABILITY
+A002 NOOP
+A003 »D ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST ids": [1, 5, 9],
+  "uid_of": [
+    {"seq": 1, "uid": 1},
+    {"seq": 2, "uid": 5},
+    {"seq": 3A1 , "uid": 
+  "uid_of": [
+    {"seq": 1 "seq": 2},
+    {"uid": 2, "s"" "*"
+A006 eq": nul9},
+    {"LSQBs

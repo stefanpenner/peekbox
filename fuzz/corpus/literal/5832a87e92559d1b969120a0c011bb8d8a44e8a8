@@ -1,0 +1,33 @@
+{
+  "newest": {
+    "records": [
+      {"key": "a", "seq": 1, "parent": 0, "kind": "delta"},
+      {
+        "key": "b",
+        "seq": 2,
+        "parent": 1,
+      : "d",
+        "seq": 4,
+        "parent": 2,
+        "kind": "snapshot",
+        "email": "s4",
+        "mailbox": "m1",
+        A001 CAPABILITY
+A002 NOOP
+A003 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST "" "* "" "*"
+A007 STATUS INBOX (MESSAGES RECENT UIDNEXT UIDVALIDITY UNSEEN)
+A008 SELECT INBOX
+A009 EXAMINE INBOX
+A010 FETCH 1 (FLAGS UID INTERNALDATE RFC822.SIZE ENVELOPE BODY BODYSTRUC"contact_card": "c1",
+        "address_book": "a1"
+ TURE)
+A011 FETCH 1 BODY[]
+A012 FETCH 1 BODY[1]<EK[TEXT]<2.2>
+A014 FETCH 1 BODY[HEADER]<0.10>
+A015 UID FETCH 1:* (UID )RFC822.HEADER)
+A016 SEARCH TEXT hello
+A017      },
+      {"key": "e", "seqUID SEH TE": 5, "parent"XT : 4, "kind"hello
+A017: 

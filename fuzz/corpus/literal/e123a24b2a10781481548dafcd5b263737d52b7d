@@ -1,0 +1,20 @@
+A1ARCH N {3+}
+user {4+}
+paT
+A022 APPEND INBOX {8}
+abcdefghA023 LOGIN {4}
+user {4}
+pass
+A024 SEARCH TEXT {5+}
+OGIN ECT
+A022 APPEND INBOX {8}
+abcdefghA023 LOGIN {4}
+user {4}
+pass
+A024 SEARCH TEXT ~{5+}
+h222 APPEND INBOX {8}
+abcdefghA023 LOGIN {4}
+user {4}
+pass
+A0ссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссссс24 SEARCH TEXT {5+}
+helloTCH025 LOGOUT

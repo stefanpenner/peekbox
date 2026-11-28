@@ -1,0 +1,5 @@
+A1 SEL<CT INBOX
+A2 FETCH 1 BODY.PEEK[1]<0.{
+  "retained_seq": 10,
+  "rA*"
+A007 STAetenTUS tIi

@@ -1,0 +1,11 @@
+{
+  "blob_h": "2cf24dba5fb0a30e26e83b2A001 CAPABILITY
+A002 NOOP
+Aac5b9ob": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e7304336293Îb9824",
+       003 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST "" "*"
+A006 LSUB "" "*"
+A007 STATUS INBOX (MESSAGES RECENT UIDNEX "flags": ["\\Seen"],
+      ,
+        "internaldate"T UIDVAÌL: 

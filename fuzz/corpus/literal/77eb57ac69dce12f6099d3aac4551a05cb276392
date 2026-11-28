@@ -1,0 +1,16 @@
+A1ARCH defghAO
+ªªªªªª0.10A>
+015 UID FETCH 1:* E
+A021 UNSELECT
+A021 APPEND INBOX {8}
+abcdefgh######################z########AO
+ªªªªªªª######################AO
+ªªªªªªªNSEL;CT
+A022 APPEND INBOX {8}
+abcdefghAODY BODETCH 1:* E
+A021 UNSELECT
+A021 APPEND INBOX {8}
+abcdefghAO
+ªªªªªªªDYCH TEXT {5+}
+hello
+A025 LOGOUT

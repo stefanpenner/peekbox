@@ -1,0 +1,8 @@
+A001 CAPATEXT]<2.2>
+A015 FETCHDESPACE
+A005 LIST "" "*%J%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%8%%%%%%"
+A006 LSUB "" S INBOX (MESSAGES RECENT UIDNET UIDVAÌLIDITY UNSEEN)
+A008 SEA003 ID ("name" "fuzz")
+A004 NAMESPACE
+A005 LIST "" "*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%"
+A00& LSUB "" S INBOX (MESSAGES RECENT UIDNET UIDVA

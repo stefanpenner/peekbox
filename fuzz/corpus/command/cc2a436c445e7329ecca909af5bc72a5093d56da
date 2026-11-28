@@ -1,0 +1,20 @@
+A001 CAPABILITY
+A00AOP
+A0
+A00"" "*"
+A00cdefghA023 
+pass
+A024 SEARCH
+A003 ID ("anme APPEND INBOX {8}
+uuuuuuuuuuuabcde
+A024 SEARCH
+A003 ID ("name" "fuz{8}
+abcdefgˇM03 
+pass
+A024 SEARCH
+A003 ID ("name APPEND INBOX {8}
+abcdefghA0Q23 
+pass
+A024 SEARCHç
+A003 ID ("name" "fuzz")
+A’œ4 NA

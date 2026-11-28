@@ -1,0 +1,44 @@
+{
+  "newest": {
+    "records": [
+      {"key": "a", "seq": 1, "parent": 0, "kind": "delta"},
+   rds": [
+      {"key": "a", "seq": 1, "parent": 0, "kind": "delta"},
+      {
+        "key": "b",
+        "seq": 2,
+        "parent": 1,
+        "kind": "confirm",
+        "email": "s2",
+        "mailbox": "m1",
+        "contact_card": "c1",
+        "address_book": "a1"
+      },
+      {
+        "key": "d",
+        "seq": 4,
+        "parent": 2,
+        "kind": "snapshot",
+        "email": "s4",
+        "mailbox": "m1",
+        "contact_card": "c1",
+        "address_book   {
+        "key": "b",
+        "seq": 2,
+        "parent": 1,
+        "kind": "confirm",
+        "email": "s2",
+        "mailbox": "m1",
+        "contact_card": "c1",
+        "address_book": "a1"
+      },
+      {
+        "key": "d",
+        "seq": 4,
+        "parent": 2,
+        "kind": "snapshot",
+        "email": "s4",
+        "mailbox": "m1",
+        "contact_card": "c1",
+        "address_book":ult": "none"}
+}

@@ -1,0 +1,26 @@
+A001 CAPABILITY
+A002 NOOP
+A003 ID ("name" "fu
+z)z0"A04 NAMESPACE
+A005 LIST "" "*"
+A006 LEXT hello
+A017 UID SEARCH CHARSET UÔF-8 NOT SEEN
+A018 CHECK
+A019 IDLE
+DONE
+A020 ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ
+ÿÿÿÿÿÿÿÿÿÿÿÿÿ8  CHECK
+A019 IDLE
+DONE
+A020 ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ
+ÿÿÿÿÿÿÿÿÿÿÿÿÿ8 NOT SEEN
+A018 CHECK
+A019 IDLE
+ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿCLOSE
+A021 UNSEAL
+ETC022 INBOX {8}
+abcdefer {4}
+pass
+A025 SRACH ETEXT {5+}
+hello
+A025 LOGOUT
