@@ -1,5 +1,6 @@
 //! `GET /metrics`. One request per connection. The body is the registry text.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,17 +17,46 @@ pub(crate) async fn run(
     metrics: Arc<Metrics>,
     mut stop: watch::Receiver<bool>,
 ) {
+    accept_metrics(
+        || {
+            let listener = &listener;
+            async move { listener.accept().await.map(|(socket, _)| socket) }
+        },
+        &mut stop,
+        |socket| {
+            let body = metrics.render();
+            async move {
+                let _ = one(socket, &body).await;
+            }
+        },
+    )
+    .await;
+}
+
+async fn accept_metrics<F, Fut, H, HFut>(
+    mut accept: F,
+    stop: &mut watch::Receiver<bool>,
+    mut handle: H,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::io::Result<TcpStream>>,
+    H: FnMut(TcpStream) -> HFut,
+    HFut: Future<Output = ()>,
+{
     loop {
         let accepted = tokio::select! {
             biased;
             _ = stop.changed() => break,
-            result = listener.accept() => result,
+            result = accept() => result,
         };
-        let Ok((socket, _)) = accepted else {
-            break;
-        };
-        let body = metrics.render();
-        let _ = one(socket, &body).await;
+        match accepted {
+            Ok(socket) => handle(socket).await,
+            Err(err) => {
+                tracing::warn!(error = %err, listener = "metrics", "accept failed");
+                // A ready error would spin this task. Yield so other tasks can run.
+                tokio::task::yield_now().await;
+            }
+        }
     }
 }
 
@@ -83,4 +113,63 @@ fn metrics_response(body: &str) -> Vec<u8> {
     let mut out = head.into_bytes();
     out.extend_from_slice(body.as_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::net::TcpListener;
+
+    use super::accept_metrics;
+
+    #[tokio::test]
+    async fn one_accept_error_does_not_stop_the_metrics_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_task = Arc::clone(&calls);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_task = Arc::clone(&hits);
+        let task = tokio::spawn(async move {
+            accept_metrics(
+                || {
+                    let calls_task = Arc::clone(&calls_task);
+                    let listener = &listener;
+                    async move {
+                        if calls_task.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return Err(std::io::Error::from(
+                                std::io::ErrorKind::ConnectionAborted,
+                            ));
+                        }
+                        listener.accept().await.map(|(socket, _)| socket)
+                    }
+                },
+                &mut stop_rx,
+                |_| {
+                    hits_task.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                },
+            )
+            .await;
+        });
+        let _client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let wait = async {
+            while hits.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("accept error stopped the metrics listener");
+        let _ = stop_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stop")
+            .expect("join");
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
 }
