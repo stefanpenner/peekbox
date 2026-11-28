@@ -30,4 +30,4 @@ pub use memory::MemoryStore;
 pub use policy::Policy;
 pub use resume::Resume;
 pub use s3::{S3Config, S3Store};
-pub use store::{read_mailbox, CommitStore, ReadStore};
+pub use store::{read_mailbox, CommitStore, ListedManifest, ReadStore};

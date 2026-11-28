@@ -22,6 +22,7 @@ pub fn mailbox<S: ReadStore + ?Sized>(
     let loaded = load_stable(store, account, mailbox)?;
     let sizes = blob_sizes(store, &loaded)?;
     let view = visible_view(account, mailbox, &loaded, &sizes)?;
+    store.note_fork(account, mailbox, view.fork);
     if let Some(pin) = pin {
         let covered = pin
             .iter()

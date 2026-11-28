@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::key::{self, may_prune};
 use crate::manifest::JmapState;
 use crate::policy::Policy;
-use crate::store::{CommitStore, ReadStore};
+use crate::store::{CommitStore, ListedManifest, ReadStore};
 
 /// Connection settings. The secret stays in this value and is not written to a manifest.
 pub struct S3Config {
@@ -117,11 +117,26 @@ impl S3Store {
 
 impl ReadStore for S3Store {
     fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+        Ok(self
+            .list_manifest_meta(account, mailbox)?
+            .into_iter()
+            .map(|row| row.key)
+            .collect())
+    }
+
+    fn list_manifest_meta(
+        &self,
+        account: &str,
+        mailbox: &str,
+    ) -> Result<Vec<ListedManifest>, Error> {
         let prefix = key::manifest_prefix(&self.prefix, account, mailbox);
         Ok(self
             .list_meta(&prefix)?
             .into_iter()
-            .map(|meta| meta.key)
+            .map(|meta| ListedManifest {
+                key: meta.key,
+                written_unix: Some(meta.written_unix),
+            })
             .collect())
     }
 

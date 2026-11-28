@@ -8,6 +8,17 @@ use crate::error::Error;
 use crate::manifest::JmapState;
 use crate::view::VisibleView;
 
+/// One manifest key from a list.
+///
+/// `written_unix` is absent when the backend has no object time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedManifest {
+    /// Object key.
+    pub key: String,
+    /// Unix seconds of the write. Absent when the list has no object time.
+    pub written_unix: Option<u64>,
+}
+
 /// Server read API. The server crate uses this trait only.
 pub trait ReadStore {
     /// Manifest keys for one mailbox, in list order.
@@ -16,6 +27,31 @@ pub trait ReadStore {
     ///
     /// Returns an io error when the list fails.
     fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error>;
+
+    /// Manifest keys and the object time each list entry already has.
+    ///
+    /// The default has no object time. A backend that stored `written_unix` returns `Some`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an io error when the list fails.
+    fn list_manifest_meta(
+        &self,
+        account: &str,
+        mailbox: &str,
+    ) -> Result<Vec<ListedManifest>, Error> {
+        let keys = self.list_manifests(account, mailbox)?;
+        Ok(keys
+            .into_iter()
+            .map(|key| ListedManifest {
+                key,
+                written_unix: None,
+            })
+            .collect())
+    }
+
+    /// One mailbox read observed `fork`. The default records nothing.
+    fn note_fork(&self, _account: &str, _mailbox: &str, _fork: bool) {}
 
     /// Manifest bytes. `Ok(None)` means not found.
     ///

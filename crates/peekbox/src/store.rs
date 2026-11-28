@@ -1,11 +1,14 @@
 //! One shared reader. The server clones the handle per socket.
-//! `Metered` records a Garage sample for each call. A list also reads the admin object.
+//! `Metered` records a Garage sample for each call.
+//! A list records the manifest count, the manifest age, and the prune total.
+//! A mailbox read records one fork when the view has a fork.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use peekbox_metrics::Metrics;
-use peekbox_store::{MailboxList, ReadStore};
+use peekbox_store::{ListedManifest, MailboxList, ReadStore};
 use serde::Deserialize;
 
 /// `Arc` around a [`ReadStore`]. Each session clones the handle.
@@ -40,6 +43,14 @@ impl<S: ReadStore> ReadStore for SharedStore<S> {
         self.inner.list_manifests(account, mailbox)
     }
 
+    fn list_manifest_meta(
+        &self,
+        account: &str,
+        mailbox: &str,
+    ) -> Result<Vec<ListedManifest>, peekbox_store::Error> {
+        self.inner.list_manifest_meta(account, mailbox)
+    }
+
     fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
         self.inner.load_manifest(key)
     }
@@ -62,16 +73,23 @@ impl<S: ReadStore> ReadStore for SharedStore<S> {
 pub(crate) struct Metered<S> {
     inner: S,
     metrics: Arc<Metrics>,
+    seen_pruned: Arc<Mutex<BTreeMap<(String, String), u64>>>,
 }
 
 #[derive(Deserialize)]
 struct AdminPrune {
     last_prune_unix: u64,
+    #[serde(default)]
+    pruned_total: u64,
 }
 
 impl<S> Metered<S> {
     pub(crate) fn new(inner: S, metrics: Arc<Metrics>) -> Self {
-        Self { inner, metrics }
+        Self {
+            inner,
+            metrics,
+            seen_pruned: Arc::new(Mutex::new(BTreeMap::new())),
+        }
     }
 }
 
@@ -91,12 +109,33 @@ impl<S: ReadStore> Metered<S> {
         result
     }
 
-    /// LIST has the object count. The admin object has the prune time.
-    fn note_mailbox(&self, account: &str, mailbox: &str, keys: &[String]) {
-        if let Ok(count) = i64::try_from(keys.len()) {
-            self.metrics.set_manifest_count(account, mailbox, count);
-        }
-        let Some(prefix) = prefix_of(keys, account, mailbox) else {
+    /// LIST has the count and the object time. The admin object has the prune record.
+    fn note_mailbox(&self, account: &str, mailbox: &str, rows: &[ListedManifest]) {
+        self.note_count(account, mailbox, rows.len());
+        self.note_age(account, mailbox, rows);
+        self.note_admin(account, mailbox, rows);
+    }
+
+    fn note_count(&self, account: &str, mailbox: &str, count: usize) {
+        let Ok(count) = i64::try_from(count) else {
+            return;
+        };
+        self.metrics.set_manifest_count(account, mailbox, count);
+    }
+
+    fn note_age(&self, account: &str, mailbox: &str, rows: &[ListedManifest]) {
+        let Some(written) = rows.iter().filter_map(|row| row.written_unix).max() else {
+            return;
+        };
+        let age = unix_now().saturating_sub(written);
+        let Ok(seconds) = i64::try_from(age) else {
+            return;
+        };
+        self.metrics.set_manifest_age(account, mailbox, seconds);
+    }
+
+    fn note_admin(&self, account: &str, mailbox: &str, rows: &[ListedManifest]) {
+        let Some(prefix) = prefix_of(rows, account, mailbox) else {
             return;
         };
         let key = peekbox_store::key::admin_prune_key(&prefix, account, mailbox);
@@ -106,10 +145,27 @@ impl<S: ReadStore> Metered<S> {
         let Ok(admin) = serde_json::from_slice::<AdminPrune>(&bytes) else {
             return;
         };
+        self.note_pruned(account, mailbox, admin.pruned_total);
         let Ok(unix) = i64::try_from(admin.last_prune_unix) else {
             return;
         };
         self.metrics.set_manifest_last_prune(account, mailbox, unix);
+    }
+
+    /// Add only the increase. A smaller total adds nothing.
+    fn note_pruned(&self, account: &str, mailbox: &str, total: u64) {
+        let id = (account.to_owned(), mailbox.to_owned());
+        let mut seen = self
+            .seen_pruned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let last = seen.get(&id).copied().unwrap_or(0);
+        if total <= last {
+            return;
+        }
+        self.metrics
+            .inc_manifest_pruned(account, mailbox, total - last);
+        seen.insert(id, total);
     }
 }
 
@@ -119,9 +175,15 @@ impl<S: ReadStore> ReadStore for Metered<S> {
         account: &str,
         mailbox: &str,
     ) -> Result<Vec<String>, peekbox_store::Error> {
-        let keys = self.call("LIST", || self.inner.list_manifests(account, mailbox))?;
-        self.note_mailbox(account, mailbox, &keys);
-        Ok(keys)
+        let rows = self.call("LIST", || self.inner.list_manifest_meta(account, mailbox))?;
+        self.note_mailbox(account, mailbox, &rows);
+        Ok(rows.into_iter().map(|row| row.key).collect())
+    }
+
+    fn note_fork(&self, account: &str, mailbox: &str, fork: bool) {
+        if fork {
+            self.metrics.inc_manifest_fork(account, mailbox);
+        }
     }
 
     fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
@@ -141,14 +203,214 @@ impl<S: ReadStore> ReadStore for Metered<S> {
     }
 }
 
-fn prefix_of(keys: &[String], account: &str, mailbox: &str) -> Option<String> {
+fn prefix_of(rows: &[ListedManifest], account: &str, mailbox: &str) -> Option<String> {
     let marker = format!(
         "manifests/{}/{}/",
         peekbox_store::key::path_id(account),
         peekbox_store::key::path_id(mailbox)
     );
-    keys.iter().find_map(|key| {
-        let at = key.find(&marker)?;
-        Some(key[..at].trim_end_matches('/').to_owned())
+    rows.iter().find_map(|row| {
+        let at = row.key.find(&marker)?;
+        Some(row.key[..at].trim_end_matches('/').to_owned())
     })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use peekbox_metrics::Metrics;
+    use peekbox_store::key::{self, hash16};
+    use peekbox_store::{
+        read_mailbox, CommitStore, JmapState, Kind, MailIn, MailboxList, Manifest, MemoryStore,
+        ReadStore,
+    };
+
+    use super::{Metered, SharedStore};
+
+    fn state(email: &str) -> JmapState {
+        JmapState::new(email, "m1", "c1", "a1").expect("state")
+    }
+
+    fn mail(id: &str, body: &[u8]) -> MailIn {
+        MailIn {
+            jmap_id: id.to_string(),
+            flags: vec!["\\Seen".to_string()],
+            internaldate: "2026-11-27T00:00:00Z".to_string(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn committed() -> MemoryStore {
+        let store = MemoryStore::new("");
+        let _ = store
+            .commit_mailbox("ada", "inbox", &[mail("A", b"hello")], &state("s1"))
+            .expect("commit");
+        store
+    }
+
+    fn wrap(store: MemoryStore) -> (Metered<SharedStore<MemoryStore>>, Arc<Metrics>) {
+        let metrics = Arc::new(Metrics::new());
+        let metered = Metered::new(SharedStore::new(store), Arc::clone(&metrics));
+        (metered, metrics)
+    }
+
+    fn series_value(text: &str, name: &str) -> u64 {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(name) && line.contains('{'))
+            .unwrap_or_else(|| panic!("missing {name}\n{text}"));
+        let value = line
+            .rsplit(' ')
+            .next()
+            .unwrap_or_else(|| panic!("value {line}"));
+        value.parse().unwrap_or_else(|_| panic!("number {value}"))
+    }
+
+    fn plant(store: &MemoryStore, manifest: &Manifest) {
+        let body = manifest.canonical().expect("canonical");
+        let key = key::manifest_key("", "ada", "inbox", manifest.seq, &hash16(&body));
+        store.plant(&key, &body);
+    }
+
+    fn plant_admin(store: &MemoryStore, total: u64) {
+        let key = key::admin_prune_key("", "ada", "inbox");
+        let body = format!(r#"{{"last_prune_unix":10,"pruned_total":{total},"v":1}}"#);
+        store.plant(&key, body.as_bytes());
+    }
+
+    #[test]
+    fn one_fork_read_adds_one_to_the_fork_total() {
+        let store = committed();
+        let ack = store
+            .commit_mailbox("ada", "inbox", &[mail("B", b"world")], &state("s2"))
+            .expect("second");
+        let snap = Manifest {
+            v: 1,
+            seq: ack.confirm_seq + 1,
+            parent: 0,
+            kind: Kind::Snapshot,
+            account: "ada".to_string(),
+            mailbox: "inbox".to_string(),
+            uidvalidity: 1,
+            uidnext: 1,
+            jmap_state: Some(state("s3")),
+            entries: Vec::new(),
+        };
+        let confirm = Manifest {
+            seq: snap.seq + 1,
+            parent: snap.seq,
+            kind: Kind::Confirm,
+            jmap_state: Some(state("s4")),
+            ..snap.clone()
+        };
+        plant(&store, &snap);
+        plant(&store, &confirm);
+        let (metered, metrics) = wrap(store);
+        let view = read_mailbox(&metered, "ada", "inbox", None).expect("read");
+        assert!(view.fork, "the read must observe a fork");
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_manifest_fork_total"),
+            1
+        );
+        let again = read_mailbox(&metered, "ada", "inbox", None).expect("again");
+        assert!(again.fork);
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_manifest_fork_total"),
+            2
+        );
+    }
+
+    #[test]
+    fn a_prune_total_read_twice_stays_at_that_total() {
+        let store = committed();
+        plant_admin(&store, 4);
+        let (metered, metrics) = wrap(store.clone());
+        let _ = read_mailbox(&metered, "ada", "inbox", None).expect("first");
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_manifest_pruned_total"),
+            4
+        );
+        let _ = read_mailbox(&metered, "ada", "inbox", None).expect("second");
+        let text = metrics.render();
+        assert_eq!(series_value(&text, "peekbox_manifest_pruned_total"), 4);
+        assert!(text.contains(
+            "peekbox_manifest_last_prune_timestamp_seconds{account=\"ada\",mailbox=\"inbox\"} 10\n"
+        ));
+        plant_admin(&store, 3);
+        let _ = read_mailbox(&metered, "ada", "inbox", None).expect("smaller");
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_manifest_pruned_total"),
+            4
+        );
+        plant_admin(&store, 6);
+        let _ = read_mailbox(&metered, "ada", "inbox", None).expect("increase");
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_manifest_pruned_total"),
+            6
+        );
+    }
+
+    #[test]
+    fn one_manifest_written_time_sets_the_manifest_age() {
+        let written = 1_700_000_000;
+        let store = MemoryStore::new("");
+        store.set_now(written);
+        let _ = store
+            .commit_mailbox("ada", "inbox", &[mail("A", b"hello")], &state("s1"))
+            .expect("commit");
+        let (metered, metrics) = wrap(store);
+        let before = super::unix_now();
+        let _ = read_mailbox(&metered, "ada", "inbox", None).expect("read");
+        let after = super::unix_now();
+        let age = series_value(&metrics.render(), "peekbox_manifest_age_seconds");
+        assert!(
+            age >= before.saturating_sub(written),
+            "{age} before {before}"
+        );
+        assert!(age <= after.saturating_sub(written), "{age} after {after}");
+    }
+
+    struct NoTime;
+
+    impl ReadStore for NoTime {
+        fn list_manifests(
+            &self,
+            _account: &str,
+            _mailbox: &str,
+        ) -> Result<Vec<String>, peekbox_store::Error> {
+            Ok(vec!["manifests/ada/inbox/one.json".to_string()])
+        }
+
+        fn load_manifest(&self, _key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn head_blob(&self, _hash: &str) -> Result<Option<u64>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn get_blob(&self, _hash: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn load_mailbox_list(&self, _account: &str) -> Result<MailboxList, peekbox_store::Error> {
+            Err(peekbox_store::Error::io("unused"))
+        }
+    }
+
+    #[test]
+    fn a_missing_written_time_leaves_the_age_unset() {
+        let metrics = Arc::new(Metrics::new());
+        let metered = Metered::new(NoTime, Arc::clone(&metrics));
+        metered.list_manifests("ada", "inbox").expect("list");
+        let text = metrics.render();
+        assert!(!text.contains("peekbox_manifest_age_seconds{"), "{text}");
+    }
 }

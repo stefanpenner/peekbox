@@ -13,7 +13,7 @@ use crate::key::{self, may_prune};
 use crate::manifest::{is_complete, JmapState, Manifest};
 use crate::policy::Policy;
 use crate::resume::{sync_state, Resume, ResumeRow};
-use crate::store::{CommitStore, ReadStore};
+use crate::store::{CommitStore, ListedManifest, ReadStore};
 
 #[derive(Clone, Debug)]
 struct Object {
@@ -223,8 +223,20 @@ impl MemoryStore {
 
 impl ReadStore for MemoryStore {
     fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+        Ok(self
+            .list_manifest_meta(account, mailbox)?
+            .into_iter()
+            .map(|row| row.key)
+            .collect())
+    }
+
+    fn list_manifest_meta(
+        &self,
+        account: &str,
+        mailbox: &str,
+    ) -> Result<Vec<ListedManifest>, Error> {
         let prefix = key::manifest_prefix(&self.prefix, account, mailbox);
-        Ok(reader_list(&lock_inner(&self.inner), &prefix))
+        Ok(reader_rows(&lock_inner(&self.inner), &prefix))
     }
 
     fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -410,12 +422,15 @@ fn is_pointer_key(key: &str) -> bool {
     key.split('/').any(|part| part == "pointers") || key.rsplit('/').next() == Some("pointer")
 }
 
-fn reader_list(guard: &Inner, prefix: &str) -> Vec<String> {
+fn reader_rows(guard: &Inner, prefix: &str) -> Vec<ListedManifest> {
     guard
         .objects
         .iter()
         .filter(|(key, object)| !object.hidden && under(prefix, key))
-        .map(|(key, _object)| key.clone())
+        .map(|(key, object)| ListedManifest {
+            key: key.clone(),
+            written_unix: Some(object.written_unix),
+        })
         .collect()
 }
 
