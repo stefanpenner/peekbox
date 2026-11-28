@@ -5,7 +5,7 @@ use std::time::Instant;
 use imap_codec::decode::{AuthenticateDataDecodeError, CommandDecodeError, Decoder};
 use imap_codec::imap_types::auth::{AuthMechanism, AuthenticateData};
 use imap_codec::imap_types::command::{Command, CommandBody};
-use imap_codec::imap_types::core::{LiteralMode, Tag};
+use imap_codec::imap_types::core::Tag;
 use imap_codec::imap_types::response::Code;
 use imap_codec::imap_types::secret::Secret;
 use imap_codec::{AuthenticateDataCodec, CommandCodec};
@@ -202,6 +202,9 @@ impl Gate {
         let take = self.discard.min(self.buffer.len());
         self.buffer.drain(..take);
         self.discard -= take;
+        if self.discard == 0 && self.buffer.starts_with(b"\r\n") {
+            self.buffer.drain(..2);
+        }
         self.discard > 0
     }
 
@@ -210,6 +213,23 @@ impl Gate {
         if buffer.is_empty() {
             return Action::Need;
         }
+        let tag = Self::tag_text(&buffer);
+        match literal_reject(buffer) {
+            LiteralReject::Pass(buffer) => self.decode_command(buffer),
+            LiteralReject::Need(buffer) => {
+                self.buffer = buffer;
+                Action::Need
+            }
+            LiteralReject::Bad { rest, discard } => {
+                self.literal_out(tag.as_deref(), rest, discard, false)
+            }
+            LiteralReject::ReadOnly { rest, discard } => {
+                self.literal_out(tag.as_deref(), rest, discard, true)
+            }
+        }
+    }
+
+    fn decode_command(&mut self, buffer: Vec<u8>) -> Action {
         match CommandCodec::new().decode(&buffer) {
             Ok((rest, command)) => {
                 let started = Instant::now();
@@ -230,9 +250,9 @@ impl Gate {
                 self.buffer = buffer;
                 Action::Need
             }
-            Err(CommandDecodeError::LiteralFound { tag, length, mode }) => {
+            Err(CommandDecodeError::LiteralFound { tag, .. }) => {
                 let owned = tag.as_ref().to_string();
-                self.reject_literal(buffer, &owned, length, mode)
+                self.miss_line(buffer, &owned)
             }
             Err(CommandDecodeError::Failed) => self.fail_line(buffer),
         }
@@ -260,44 +280,39 @@ impl Gate {
                 Action::Need
             }
             Err(AuthenticateDataDecodeError::Failed) => {
-                self.buffer.clear();
+                let nl = buffer.iter().position(|byte| *byte == b'\n');
+                if let Some(nl) = nl {
+                    self.buffer = buffer[nl + 1..].to_vec();
+                } else {
+                    self.buffer.clear();
+                }
                 self.notes.push(Note::Fail(Fail::Parse));
                 Action::Out(self.denied(Some(&tag), kind.mechanism()))
             }
         }
     }
 
-    fn reject_literal(
+    fn literal_out(
         &mut self,
-        buffer: Vec<u8>,
-        tag: &str,
-        length: u32,
-        mode: LiteralMode,
+        tag: Option<&str>,
+        rest: Vec<u8>,
+        discard: usize,
+        read_only: bool,
     ) -> Action {
-        let Some(parsed) = wire::owned_tag(tag) else {
-            return self.missed_untagged(buffer);
+        self.buffer = rest;
+        self.discard = discard;
+        self.notes.push(Note::Fail(Fail::Parse));
+        let Some(tag) = tag.and_then(wire::owned_tag) else {
+            return Action::Out(wire::untagged_bad("literal"));
         };
-        match literal_reject(buffer, length, mode) {
-            LiteralReject::Need(buffer) => {
-                self.buffer = buffer;
-                Action::Need
-            }
-            LiteralReject::Bad { rest, discard } => {
-                self.buffer = rest;
-                self.discard = discard;
-                self.notes.push(Note::Fail(Fail::Parse));
-                Action::Out(wire::bad(&parsed, "literal"))
-            }
-            LiteralReject::ReadOnly { rest, discard } => {
-                self.buffer = rest;
-                self.discard = discard;
-                self.notes.push(Note::Fail(Fail::Parse));
-                Action::Out(wire::no(&parsed, Some(Code::ReadOnly), "read-only"))
-            }
+        if read_only {
+            Action::Out(wire::no(&tag, Some(Code::ReadOnly), "read-only"))
+        } else {
+            Action::Out(wire::bad(&tag, "literal"))
         }
     }
 
-    fn missed_untagged(&mut self, mut buffer: Vec<u8>) -> Action {
+    fn miss_line(&mut self, mut buffer: Vec<u8>, tag: &str) -> Action {
         let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
             self.buffer = buffer;
             return Action::Need;
@@ -305,7 +320,15 @@ impl Gate {
         buffer.drain(..=nl);
         self.buffer = buffer;
         self.notes.push(Note::Fail(Fail::Parse));
-        Action::Out(wire::untagged_bad("literal"))
+        let Some(tag) = wire::owned_tag(tag) else {
+            return Action::Out(wire::untagged_bad("literal"));
+        };
+        Action::Out(wire::bad(&tag, "literal"))
+    }
+
+    fn tag_text(buffer: &[u8]) -> Option<String> {
+        let end = buffer.iter().position(u8::is_ascii_whitespace)?;
+        Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
     }
 
     fn fail_line(&mut self, buffer: Vec<u8>) -> Action {
@@ -588,5 +611,61 @@ mod tests {
         let text = String::from_utf8_lossy(&append.push(b"A1 APPEND INBOX {05+}\r\n")).into_owned();
         assert!(text.contains("A1 NO"), "{text}");
         assert!(text.contains("READ-ONLY"), "{text}");
+    }
+
+    #[test]
+    fn a_sync_literal_replies_before_the_body_arrives() {
+        let mut search = gate();
+        let both = String::from_utf8_lossy(&search.push(b"A2 SEARCH TEXT {20}\r\nA3 NOOP\r\n"))
+            .into_owned();
+        assert!(both.contains("A2 BAD"), "{both}");
+        assert!(both.lines().any(|line| line.starts_with("A3 OK")), "{both}");
+        let later = String::from_utf8_lossy(&search.push(b"A4 NOOP\r\n")).into_owned();
+        assert!(
+            later.lines().any(|line| line.starts_with("A4 OK")),
+            "{later}"
+        );
+
+        let mut append = gate();
+        let text = String::from_utf8_lossy(&append.push(b"A2 APPEND INBOX {20}\r\nA3 NOOP\r\n"))
+            .into_owned();
+        assert!(text.contains("A2 NO"), "{text}");
+        assert!(text.contains("READ-ONLY"), "{text}");
+        assert!(text.lines().any(|line| line.starts_with("A3 OK")), "{text}");
+    }
+
+    #[test]
+    fn a_complete_non_sync_literal_is_bad() {
+        let mut logged_out = gate();
+        let text = String::from_utf8_lossy(
+            &logged_out.push(b"A2 SEARCH TEXT {5+}\r\nhello\r\nA3 NOOP\r\n"),
+        )
+        .into_owned();
+        assert!(text.contains("A2 BAD"), "{text}");
+        assert!(text.contains("literal"), "{text}");
+        assert!(!text.contains("not authenticated"), "{text}");
+        assert!(text.lines().any(|line| line.starts_with("A3 OK")), "{text}");
+    }
+
+    #[test]
+    fn a_rejected_non_sync_body_drops_the_command_crlf() {
+        let mut logged_out = gate();
+        let bad =
+            String::from_utf8_lossy(&logged_out.push(b"A2 SEARCH TEXT {5+}\r\n")).into_owned();
+        assert!(bad.contains("A2 BAD"), "{bad}");
+        let next = String::from_utf8_lossy(&logged_out.push(b"hello\r\nA3 NOOP\r\n")).into_owned();
+        assert!(!next.contains("* BAD"), "{next}");
+        assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+    }
+
+    #[test]
+    fn a_failed_sasl_line_keeps_the_next_command() {
+        let mut logged_out = gate();
+        let start =
+            String::from_utf8_lossy(&logged_out.push(b"A1 AUTHENTICATE PLAIN\r\n")).into_owned();
+        assert!(start.contains('+'), "{start}");
+        let next = String::from_utf8_lossy(&logged_out.push(b"!!!!\r\nA2 NOOP\r\n")).into_owned();
+        assert!(next.contains("A1 NO"), "{next}");
+        assert!(next.lines().any(|line| line.starts_with("A2 OK")), "{next}");
     }
 }

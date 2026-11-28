@@ -21,6 +21,8 @@ pub(super) enum Step {
 pub enum LiteralReject {
     /// The bytes do not end a line.
     Need(Vec<u8>),
+    /// The buffer has no literal. The caller decodes a command.
+    Pass(Vec<u8>),
     /// The literal is not a write.
     Bad {
         /// Bytes that stay in the buffer.
@@ -64,10 +66,27 @@ impl<S: ReadStore> Session<S> {
         let take = self.discard.min(self.buffer.len());
         self.buffer.drain(..take);
         self.discard -= take;
+        if self.discard == 0 && self.buffer.starts_with(b"\r\n") {
+            // The command CRLF after a rejected body is not a new line.
+            self.buffer.drain(..2);
+        }
         self.discard > 0
     }
 
     fn step_command(&mut self, buffer: Vec<u8>) -> Step {
+        let tag = command_tag(&buffer);
+        match literal_reject(buffer) {
+            LiteralReject::Pass(buffer) => self.decode_command(buffer),
+            LiteralReject::Need(buffer) => {
+                self.buffer = buffer;
+                Step::Need
+            }
+            LiteralReject::Bad { rest, discard } => self.reject_out(tag, rest, discard, false),
+            LiteralReject::ReadOnly { rest, discard } => self.reject_out(tag, rest, discard, true),
+        }
+    }
+
+    fn decode_command(&mut self, buffer: Vec<u8>) -> Step {
         match CommandCodec::new().decode(&buffer) {
             Ok((rest, command)) => {
                 let out = self.dispatch(&command);
@@ -82,14 +101,44 @@ impl<S: ReadStore> Session<S> {
                 self.buffer = buffer;
                 Step::Need
             }
-            Err(CommandDecodeError::LiteralFound { tag, length, mode }) => {
-                let Ok(tag) = Tag::try_from(tag.as_ref().to_string()) else {
-                    self.buffer = buffer;
-                    return Step::Out(wire::untagged_bad("literal"));
-                };
-                self.take_literal(buffer, &tag, length, mode)
+            Err(CommandDecodeError::LiteralFound { tag, .. }) => {
+                let owned = tag.as_ref().to_string();
+                self.miss_literal(buffer, &owned)
             }
             Err(CommandDecodeError::Failed) => self.fail_line(buffer),
+        }
+    }
+
+    fn reject_out(
+        &mut self,
+        tag: Option<Tag<'static>>,
+        rest: Vec<u8>,
+        discard: usize,
+        read_only: bool,
+    ) -> Step {
+        self.buffer = rest;
+        self.discard = discard;
+        let Some(tag) = tag else {
+            return Step::Out(wire::untagged_bad("literal"));
+        };
+        if read_only {
+            Step::Out(wire::no(&tag, Some(Code::ReadOnly), "read-only"))
+        } else {
+            Step::Out(wire::bad(&tag, "literal"))
+        }
+    }
+
+    fn miss_literal(&mut self, buffer: Vec<u8>, tag: &str) -> Step {
+        let parsed = Tag::try_from(tag.to_string()).ok();
+        match missed_literal(buffer) {
+            LiteralReject::Bad { rest, discard } => self.reject_out(parsed, rest, discard, false),
+            LiteralReject::ReadOnly { rest, discard } => {
+                self.reject_out(parsed, rest, discard, true)
+            }
+            LiteralReject::Need(buffer) | LiteralReject::Pass(buffer) => {
+                self.buffer = buffer;
+                Step::Need
+            }
         }
     }
 
@@ -117,31 +166,6 @@ impl<S: ReadStore> Session<S> {
         }
     }
 
-    fn take_literal(
-        &mut self,
-        buffer: Vec<u8>,
-        tag: &Tag<'_>,
-        length: u32,
-        mode: LiteralMode,
-    ) -> Step {
-        match literal_reject(buffer, length, mode) {
-            LiteralReject::Need(buffer) => {
-                self.buffer = buffer;
-                Step::Need
-            }
-            LiteralReject::Bad { rest, discard } => {
-                self.buffer = rest;
-                self.discard = discard;
-                Step::Out(wire::bad(tag, "literal"))
-            }
-            LiteralReject::ReadOnly { rest, discard } => {
-                self.buffer = rest;
-                self.discard = discard;
-                Step::Out(wire::no(tag, Some(Code::ReadOnly), "read-only"))
-            }
-        }
-    }
-
     fn fail_line(&mut self, buffer: Vec<u8>) -> Step {
         let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
             self.buffer = buffer;
@@ -159,27 +183,146 @@ impl<S: ReadStore> Session<S> {
 }
 
 /// Decide the buffer and the reply for one rejected literal.
+///
+/// A sync literal does not wait. Bytes after its header are the next command.
+/// A non-sync literal drops exactly `length` body bytes, then one command CRLF.
 #[must_use]
-pub fn literal_reject(buffer: Vec<u8>, length: u32, mode: LiteralMode) -> LiteralReject {
-    let Some(at) = literal_header_end(&buffer, length) else {
-        return missed_literal(buffer);
-    };
-    let need = usize::try_from(length).unwrap_or(usize::MAX);
-    let have = buffer.len().saturating_sub(at);
-    let write = prefix_is_write(&buffer[..at]);
-    // A sync literal waits for `+`. A tagged reject must not eat the next command.
-    let (rest, discard) = if mode == LiteralMode::Sync {
-        (buffer[at..].to_vec(), 0)
-    } else if have < need {
-        (Vec::new(), need - have)
-    } else {
-        (buffer[at + need..].to_vec(), 0)
-    };
-    if write {
-        LiteralReject::ReadOnly { rest, discard }
-    } else {
-        LiteralReject::Bad { rest, discard }
+pub fn literal_reject(buffer: Vec<u8>) -> LiteralReject {
+    match open_literal(&buffer) {
+        None => LiteralReject::Pass(buffer),
+        Some(Open::Wait) => LiteralReject::Need(buffer),
+        Some(Open::Reject {
+            at,
+            rest_from,
+            discard,
+        }) => {
+            let end = at.min(buffer.len());
+            let write = prefix_is_write(&buffer[..end]);
+            let from = rest_from.min(buffer.len());
+            let rest = buffer[from..].to_vec();
+            if write {
+                LiteralReject::ReadOnly { rest, discard }
+            } else {
+                LiteralReject::Bad { rest, discard }
+            }
+        }
     }
+}
+
+enum Open {
+    Wait,
+    Reject {
+        at: usize,
+        rest_from: usize,
+        discard: usize,
+    },
+}
+
+fn open_literal(buffer: &[u8]) -> Option<Open> {
+    let mut index = 0;
+    let mut saw = false;
+    let mut at = 0;
+    loop {
+        if saw
+            && buffer
+                .get(index..)
+                .is_some_and(|tail| tail.starts_with(b"\r\n"))
+        {
+            return Some(Open::Reject {
+                at,
+                rest_from: index + 2,
+                discard: 0,
+            });
+        }
+        if index >= buffer.len() {
+            break;
+        }
+        match next_piece(buffer, index) {
+            Piece::None => {
+                if saw {
+                    return Some(Open::Wait);
+                }
+                return None;
+            }
+            Piece::Line { at: line_at } => {
+                if !saw {
+                    return None;
+                }
+                return Some(Open::Reject {
+                    at,
+                    rest_from: line_at,
+                    discard: 0,
+                });
+            }
+            Piece::Header { end, length, mode } => {
+                saw = true;
+                at = end;
+                if mode == LiteralMode::Sync {
+                    // The client has not sent a body. The tail is the next command.
+                    return Some(Open::Reject {
+                        at,
+                        rest_from: end,
+                        discard: 0,
+                    });
+                }
+                let need = usize::try_from(length).unwrap_or(usize::MAX);
+                let have = buffer.len().saturating_sub(end);
+                if have < need {
+                    return Some(Open::Reject {
+                        at,
+                        rest_from: buffer.len(),
+                        discard: need - have,
+                    });
+                }
+                index = end.saturating_add(need);
+            }
+        }
+    }
+    if !saw {
+        return None;
+    }
+    Some(Open::Reject {
+        at,
+        rest_from: buffer.len(),
+        discard: 0,
+    })
+}
+
+enum Piece {
+    None,
+    Line {
+        at: usize,
+    },
+    Header {
+        end: usize,
+        length: u32,
+        mode: LiteralMode,
+    },
+}
+
+fn next_piece(buffer: &[u8], from: usize) -> Piece {
+    let mut index = from;
+    while index < buffer.len() {
+        if buffer[index] == b'\r' && buffer.get(index + 1) == Some(&b'\n') {
+            return Piece::Line { at: from };
+        }
+        if buffer[index] == b'{' {
+            if let Some(header) = read_header(&buffer[index..]) {
+                return Piece::Header {
+                    end: index + header.len,
+                    length: header.length,
+                    mode: header.mode,
+                };
+            }
+        }
+        index += 1;
+    }
+    Piece::None
+}
+
+fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {
+    let end = buffer.iter().position(u8::is_ascii_whitespace)?;
+    Tag::try_from(buffer[..end].to_vec()).ok()
 }
 
 fn missed_literal(mut buffer: Vec<u8>) -> LiteralReject {
@@ -201,22 +344,35 @@ fn prefix_is_write(prefix: &[u8]) -> bool {
     is_write(&rest)
 }
 
-/// Return the end offset of `{length}` or `{length+}` with leading zeros, and do not match `{15+}` as length 5.
+/// Return the end of the last `{length}` or `{length+}` header.
+///
+/// Leading zeros match. `{15+}` is not length 5.
 #[must_use]
 pub fn literal_header_end(buffer: &[u8], length: u32) -> Option<usize> {
     let mut index = 0;
+    let mut found = None;
     while index < buffer.len() {
-        let rel = buffer[index..].iter().position(|byte| *byte == b'{')?;
+        let Some(rel) = buffer[index..].iter().position(|byte| *byte == b'{') else {
+            break;
+        };
         let open = index + rel;
         if let Some(len) = header_len(&buffer[open..], length) {
-            return Some(open + len);
+            found = Some(open + len);
+            index = open + len;
+        } else {
+            index = open + 1;
         }
-        index = open + 1;
     }
-    None
+    found
 }
 
-fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
+struct Header {
+    len: usize,
+    length: u32,
+    mode: LiteralMode,
+}
+
+fn read_header(bytes: &[u8]) -> Option<Header> {
     if bytes.first() != Some(&b'{') {
         return None;
     }
@@ -227,12 +383,15 @@ fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
         value = value.checked_mul(10)?.checked_add(digit)?;
         cursor += 1;
     }
-    if cursor == 1 || value != length {
+    if cursor == 1 {
         return None;
     }
-    if bytes.get(cursor) == Some(&b'+') {
+    let mode = if bytes.get(cursor) == Some(&b'+') {
         cursor += 1;
-    }
+        LiteralMode::NonSync
+    } else {
+        LiteralMode::Sync
+    };
     if bytes.get(cursor) != Some(&b'}') {
         return None;
     }
@@ -240,12 +399,24 @@ fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
     if bytes.get(cursor) != Some(&b'\r') || bytes.get(cursor + 1) != Some(&b'\n') {
         return None;
     }
-    Some(cursor + 2)
+    Some(Header {
+        len: cursor + 2,
+        length: value,
+        mode,
+    })
+}
+
+fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
+    let header = read_header(bytes)?;
+    if header.length != length {
+        return None;
+    }
+    Some(header.len)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::literal_header_end;
+    use super::{literal_header_end, missed_literal, LiteralReject};
 
     #[test]
     fn a_padded_header_matches_its_length() {
@@ -259,5 +430,27 @@ mod tests {
         let body = b"TEXT {05+}\r\nhello";
         let end = literal_header_end(body, 5).expect("body");
         assert_eq!(&body[end..], b"hello");
+        let line = b"A2 SEARCH TEXT {5+}\r\nhello TEXT {5+}\r\n";
+        assert_eq!(literal_header_end(line, 5), Some(line.len()));
+    }
+
+    #[test]
+    fn a_miss_with_no_newline_returns_need() {
+        let buffer = b"A1 SEARCH {5}".to_vec();
+        let LiteralReject::Need(back) = missed_literal(buffer.clone()) else {
+            panic!("need");
+        };
+        assert_eq!(back, buffer);
+    }
+
+    #[test]
+    fn a_miss_with_a_newline_keeps_the_tail() {
+        let LiteralReject::Bad { rest, discard } =
+            missed_literal(b"A1 NO {5}\r\nA3 NOOP\r\n".to_vec())
+        else {
+            panic!("bad");
+        };
+        assert_eq!(discard, 0);
+        assert_eq!(rest, b"A3 NOOP\r\n");
     }
 }

@@ -335,10 +335,91 @@ fn padded_non_sync_literal_discards_the_body() {
 fn a_padded_literal_with_a_body_matches_the_plain_header() {
     let mut plain = session(two_mail_store());
     let mut padded = session(two_mail_store());
-    let plain_out = plain.push(b"A1 SEARCH TEXT {5+}\r\nhello TEXT {5+}\r\n");
-    let padded_out = padded.push(b"A1 SEARCH TEXT {05+}\r\nhello TEXT {5+}\r\n");
+    let plain_out = text_of(&plain.push(b"A1 SEARCH TEXT {5+}\r\nhello TEXT {5+}\r\n"));
+    let padded_out = text_of(&padded.push(b"A1 SEARCH TEXT {05+}\r\nhello TEXT {5+}\r\n"));
     assert_eq!(plain_out, padded_out);
-    must_contain(&cmd(&mut padded, "A3 NOOP\r\n"), "A3 OK");
+    assert!(!plain_out.contains("TEXT BAD"), "{plain_out}");
+    let next = text_of(&padded.push(b"helloA3 NOOP\r\n"));
+    must_contain(&next, "A3 OK");
+    assert!(!next.contains("helloA3"), "{next}");
+}
+
+#[test]
+fn a_sync_literal_with_later_bytes_replies() {
+    let mut search = session(two_mail_store());
+    cmd(&mut search, "A1 SELECT INBOX\r\n");
+    let both = cmd(&mut search, "A2 SEARCH TEXT {20}\r\nA3 NOOP\r\n");
+    must_contain(&both, "A2 BAD");
+    must_contain(&both, "A3 OK");
+    let later = cmd(&mut search, "A4 NOOP\r\n");
+    must_contain(&later, "A4 OK");
+
+    let mut append = session(two_mail_store());
+    cmd(&mut append, "A1 SELECT INBOX\r\n");
+    let text = cmd(&mut append, "A2 APPEND INBOX {20}\r\nA3 NOOP\r\n");
+    must_contain(&text, "A2 NO");
+    must_contain(&text, "[READ-ONLY]");
+    must_contain(&text, "A3 OK");
+    let status = cmd(&mut append, "A5 STATUS INBOX (MESSAGES)\r\n");
+    must_contain(&status, "MESSAGES 2");
+}
+
+#[test]
+fn a_non_sync_body_is_not_a_command() {
+    let mut nonsync = session(two_mail_store());
+    cmd(&mut nonsync, "A0 SELECT INBOX\r\n");
+    let hidden = cmd(&mut nonsync, "A1 NOOP {19+}\r\nA2 FETCH 1 RFC822\r\n");
+    must_contain(&hidden, "A1 BAD");
+    assert!(!hidden.contains("Body text"), "{hidden}");
+    assert!(!hidden.contains("A2 OK"), "{hidden}");
+
+    let mut sync = session(two_mail_store());
+    cmd(&mut sync, "A0 SELECT INBOX\r\n");
+    let fetched = cmd(&mut sync, "A1 NOOP {19}\r\nA2 FETCH 1 RFC822\r\n");
+    must_contain(&fetched, "A1 BAD");
+    must_contain(&fetched, "Body text");
+    must_contain(&fetched, "A2 OK");
+}
+
+#[test]
+fn a_complete_non_sync_literal_does_not_run_the_command() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    let text = cmd(&mut imap, "A2 SEARCH TEXT {5+}\r\nhello\r\nA3 NOOP\r\n");
+    must_contain(&text, "A2 BAD");
+    must_contain(&text, "A3 OK");
+    assert!(!text.contains("* SEARCH"), "{text}");
+}
+
+#[test]
+fn the_open_literal_is_the_last_header() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A0 SELECT INBOX\r\n");
+    let first = cmd(&mut imap, "A1 SEARCH TEXT {5+}\r\nhello TEXT {5+}\r\n");
+    assert!(!first.contains("TEXT BAD"), "{first}");
+    let next = cmd(&mut imap, "helloA3 FETCH 1 RFC822\r\n");
+    assert!(!next.contains("helloA3"), "{next}");
+    must_contain(&next, "A3 ");
+}
+
+#[test]
+fn a_rejected_non_sync_body_drops_the_command_crlf() {
+    let mut imap = session(two_mail_store());
+    let bad = cmd(&mut imap, "A2 SEARCH TEXT {5+}\r\n");
+    must_contain(&bad, "A2 BAD");
+    let next = cmd(&mut imap, "hello\r\nA3 NOOP\r\n");
+    assert!(!next.contains("* BAD"), "{next}");
+    must_contain(&next, "A3 OK");
+}
+
+#[test]
+fn a_short_non_sync_body_sets_discard() {
+    let mut imap = session(two_mail_store());
+    let bad = cmd(&mut imap, "A2 SEARCH TEXT {5+}\r\nhel");
+    must_contain(&bad, "A2 BAD");
+    let next = cmd(&mut imap, "lo\r\nA3 NOOP\r\n");
+    assert!(!next.contains("* BAD"), "{next}");
+    must_contain(&next, "A3 OK");
 }
 
 #[test]
