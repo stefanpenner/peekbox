@@ -27,7 +27,7 @@ impl Kind {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "delta" => Some(Self::Delta),
             "snapshot" => Some(Self::Snapshot),
@@ -349,7 +349,7 @@ fn entry_value(entry: &Entry) -> Value {
     Value::Object(map)
 }
 
-fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
+pub(crate) fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -362,7 +362,7 @@ where
         .map_err(serde::de::Error::custom)
 }
 
-fn state_value(state: &JmapState) -> Value {
+pub(crate) fn state_value(state: &JmapState) -> Value {
     let mut map = Map::new();
     map.insert(
         "AddressBook".to_string(),
@@ -395,15 +395,15 @@ struct RawManifest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawState {
+pub(crate) struct RawState {
     #[serde(rename = "Email")]
-    email: String,
+    pub(crate) email: String,
     #[serde(rename = "Mailbox")]
-    mailbox: String,
+    pub(crate) mailbox: String,
     #[serde(rename = "ContactCard")]
-    contact_card: String,
+    pub(crate) contact_card: String,
     #[serde(rename = "AddressBook")]
-    address_book: String,
+    pub(crate) address_book: String,
 }
 
 #[derive(Deserialize)]

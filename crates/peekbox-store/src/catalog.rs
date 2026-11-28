@@ -9,7 +9,9 @@ use crate::bucket::{Bucket, Meta};
 use crate::commit::{self, CommitAck, Gen};
 use crate::error::Error;
 use crate::key::{self, SeqFile};
-use crate::manifest::{valid_jmap_id, JmapState, Kind};
+use crate::manifest::{
+    json_state, state_value, valid_jmap_id, JmapState, Kind, Manifest, RawState,
+};
 use crate::view::{self, Link};
 
 /// Mailbox role. Only inbox has a name.
@@ -780,14 +782,20 @@ fn put_contact(bucket: &impl Bucket, prefix: &str, doc: &ContactDoc) -> Result<S
 }
 
 fn check_kind_state(kind: Kind, state: Option<&JmapState>) -> Result<(), Error> {
-    match kind {
-        Kind::Delta if state.is_some() => Err(Error::invalid("delta state")),
-        Kind::Snapshot | Kind::Confirm => match state {
-            Some(state) => state.check(),
-            None => Err(Error::invalid("missing state")),
-        },
-        Kind::Delta => Ok(()),
+    // The header is fixed. `check_shape` then checks kind and state only.
+    Manifest {
+        v: 1,
+        seq: 1,
+        parent: 0,
+        kind,
+        account: "a".to_string(),
+        mailbox: "m".to_string(),
+        uidvalidity: 1,
+        uidnext: 1,
+        jmap_state: state.cloned(),
+        entries: Vec::new(),
     }
+    .check_shape(None)
 }
 
 fn check_list(doc: &ListDoc) -> Result<(), Error> {
@@ -875,27 +883,6 @@ fn canon_contact(doc: &ContactDoc) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(&Value::Object(map)).map_err(|_| Error::invalid("contact json"))
 }
 
-fn state_value(state: &JmapState) -> Value {
-    let mut map = Map::new();
-    map.insert(
-        "AddressBook".to_string(),
-        Value::String(state.address_book().to_string()),
-    );
-    map.insert(
-        "ContactCard".to_string(),
-        Value::String(state.contact_card().to_string()),
-    );
-    map.insert(
-        "Email".to_string(),
-        Value::String(state.email().to_string()),
-    );
-    map.insert(
-        "Mailbox".to_string(),
-        Value::String(state.mailbox().to_string()),
-    );
-    Value::Object(map)
-}
-
 fn row_value(row: &MailboxRow) -> Value {
     let mut map = Map::new();
     map.insert("id".to_string(), Value::String(row.id.clone()));
@@ -974,12 +961,7 @@ fn parse_contact(bytes: &[u8]) -> Result<ContactDoc, Error> {
 }
 
 fn parse_kind(text: &str) -> Result<Kind, Error> {
-    match text {
-        "delta" => Ok(Kind::Delta),
-        "snapshot" => Ok(Kind::Snapshot),
-        "confirm" => Ok(Kind::Confirm),
-        _ => Err(Error::invalid("kind")),
-    }
+    Kind::parse(text).ok_or_else(|| Error::invalid("kind"))
 }
 
 fn parse_role(role: Option<&str>) -> Result<Option<MailboxRole>, Error> {
@@ -1010,19 +992,6 @@ fn body_matches_key(key: &str, body: &[u8], seq: u64, account: &str, doc_account
     doc_account == account
         && file_of(key)
             .is_some_and(|file| file.seq == seq && key::sha256_hex(body).starts_with(file.hash16))
-}
-
-fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    if value.is_null() {
-        return Err(serde::de::Error::custom("null jmap_state"));
-    }
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -1066,19 +1035,6 @@ struct RawContactRow {
     id: String,
     vcf: String,
     json: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawState {
-    #[serde(rename = "Email")]
-    email: String,
-    #[serde(rename = "Mailbox")]
-    mailbox: String,
-    #[serde(rename = "ContactCard")]
-    contact_card: String,
-    #[serde(rename = "AddressBook")]
-    address_book: String,
 }
 
 #[cfg(test)]
