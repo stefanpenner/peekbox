@@ -281,7 +281,7 @@ fn angle_name(text: &str) -> Option<(&str, &str)> {
     let Some(start) = text.find('<') else {
         return Some(("", text));
     };
-    let end = text.find('>')?;
+    let end = text[start + 1..].find('>')? + start + 1;
     let name = text[..start].trim().trim_matches('"');
     Some((name, text[start + 1..end].trim()))
 }

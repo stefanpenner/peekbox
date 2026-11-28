@@ -63,6 +63,41 @@ fn fetch_reports_size_date_and_envelope() {
 }
 
 #[test]
+fn envelope_keeps_a_greater_than_in_the_name() {
+    let store = common::open_store();
+    common::commit_list(&store, "acct", "m0");
+    let _ = store
+        .commit_mailbox(
+            "acct",
+            "inbox",
+            &[
+                mail(
+                    "A",
+                    &[],
+                    DATE_A,
+                    b"From: a>b <a@b.com>\r\nSubject: Hi\r\n\r\nbody\r\n",
+                ),
+                mail(
+                    "B",
+                    &[],
+                    DATE_A,
+                    b"From: a>b <a@b.com\r\nSubject: Hi\r\n\r\nbody\r\n",
+                ),
+            ],
+            &state("s1"),
+        )
+        .expect("mail");
+    let mut imap = session(store);
+    cmd(&mut imap, "A1 SELECT INBOX\r\n");
+    let fetched = cmd(&mut imap, "A2 FETCH 1 (ENVELOPE)\r\n");
+    must_contain(&fetched, "(\"a>b\" NIL \"a\" \"b.com\")");
+    must_contain(&fetched, "A2 OK");
+    let open = cmd(&mut imap, "A3 FETCH 2 (ENVELOPE)\r\n");
+    must_contain(&open, "A3 OK");
+    assert!(!open.contains("b.com"), "{open}");
+}
+
+#[test]
 fn partial_body_uses_the_slice() {
     let mut imap = session(common::partial_store());
     cmd(&mut imap, "A1 SELECT INBOX\r\n");
