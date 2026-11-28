@@ -9,7 +9,7 @@ use crate::bucket::{Bucket, Meta};
 use crate::commit::{self, CommitAck, Gen};
 use crate::error::Error;
 use crate::key::{self, SeqFile};
-use crate::manifest::{JmapState, Kind};
+use crate::manifest::{valid_jmap_id, JmapState, Kind};
 
 /// Mailbox role. Only inbox has a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +244,9 @@ pub fn resume_heads(
             continue;
         };
         if let Ok(doc) = parse_list(&body) {
+            if !body_matches_key(&meta.key, &body, doc.seq) {
+                continue;
+            }
             heads.push(DocHead {
                 key: meta.key.clone(),
                 seq: doc.seq,
@@ -260,6 +263,9 @@ pub fn resume_heads(
             continue;
         };
         if let Ok(doc) = parse_contact(&body) {
+            if !body_matches_key(&meta.key, &body, doc.seq) {
+                continue;
+            }
             let complete = contact_complete(bucket, prefix, account, &doc)?;
             heads.push(DocHead {
                 key: meta.key.clone(),
@@ -328,10 +334,7 @@ fn load_lists(bucket: &impl Bucket, listed: &[Meta]) -> Result<Vec<StoredList>, 
         let Ok(doc) = parse_list(&body) else {
             continue;
         };
-        let Some(file) = file_of(&meta.key) else {
-            continue;
-        };
-        if file.seq != doc.seq || !key::sha256_hex(&body).starts_with(file.hash16) {
+        if !body_matches_key(&meta.key, &body, doc.seq) {
             continue;
         }
         docs.push(StoredList {
@@ -354,78 +357,23 @@ fn load_lists(bucket: &impl Bucket, listed: &[Meta]) -> Result<Vec<StoredList>, 
 }
 
 fn project_lists(docs: &[StoredList]) -> MailboxList {
-    let start = docs
-        .iter()
-        .filter(|doc| doc.confirmed && doc.doc.kind == Kind::Snapshot)
-        .min_by(|left, right| {
-            right
-                .doc
-                .seq
-                .cmp(&left.doc.seq)
-                .then_with(|| left.key.cmp(&right.key))
-        });
-    let start_seq = start.map_or(0, |doc| doc.doc.seq);
-    let confirmed: Vec<&StoredList> = docs
-        .iter()
-        .filter(|doc| doc.confirmed && doc.doc.seq >= start_seq)
-        .collect();
-    let mut chain = Vec::new();
-    let mut tip_seq = start_seq;
-    let mut tip_rows: Vec<MailboxRow> = start.map(|doc| doc.doc.rows.clone()).unwrap_or_default();
-    if let Some(start) = start {
-        chain.push(start.key.clone());
-    }
-    let mut fork = false;
-    loop {
-        let mut kids: Vec<&&StoredList> = confirmed
-            .iter()
-            .filter(|doc| doc.doc.parent == tip_seq && !chain.iter().any(|key| key == &doc.key))
-            .filter(|doc| rows_extend(&tip_rows, &doc.doc.rows))
-            .collect();
-        kids.sort_by(|left, right| left.key.cmp(&right.key));
-        if kids.len() > 1 {
-            fork = true;
-        }
-        let Some(next) = kids.first().copied() else {
-            break;
-        };
-        chain.push(next.key.clone());
-        tip_seq = next.doc.seq;
-        tip_rows.clone_from(&next.doc.rows);
-    }
-    if confirmed
-        .iter()
-        .any(|doc| !chain.iter().any(|key| key == &doc.key))
-    {
-        fork = true;
-    }
-    let mut seen_parent = BTreeSet::new();
-    for doc in &confirmed {
-        if !seen_parent.insert(doc.doc.parent) {
-            fork = true;
-        }
-    }
-    let mut ordered = confirmed.clone();
-    ordered.sort_by(|left, right| left.key.cmp(&right.key));
-    let mut rows = BTreeMap::new();
-    for doc in ordered {
-        for row in &doc.doc.rows {
-            rows.entry(row.id.clone()).or_insert_with(|| row.clone());
-        }
-    }
-    let mut rows: Vec<MailboxRow> = rows.into_values().collect();
-    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    let view = project(docs.iter().map(list_node), |row| row.id.as_str());
     MailboxList {
-        seq: if chain.is_empty() { 0 } else { tip_seq },
-        fork,
-        rows,
+        seq: view.seq,
+        fork: view.fork,
+        rows: view.rows,
     }
 }
 
-fn rows_extend(parent: &[MailboxRow], child: &[MailboxRow]) -> bool {
-    parent
-        .iter()
-        .all(|row| child.iter().any(|other| other.id == row.id))
+fn list_node(doc: &StoredList) -> Node<'_, MailboxRow> {
+    Node {
+        key: doc.key.as_str(),
+        seq: doc.doc.seq,
+        parent: doc.doc.parent,
+        kind: doc.doc.kind,
+        confirmed: doc.confirmed,
+        rows: doc.doc.rows.as_slice(),
+    }
 }
 
 fn merge_rows(prev: &[MailboxRow], incoming: &[MailboxRow]) -> Result<Vec<MailboxRow>, Error> {
@@ -469,15 +417,10 @@ fn merge_rows(prev: &[MailboxRow], incoming: &[MailboxRow]) -> Result<Vec<Mailbo
 }
 
 fn check_row(row: &MailboxRow) -> Result<(), Error> {
-    if !valid_id(&row.id) || !valid_name(&row.name) {
+    if !valid_jmap_id(&row.id) || !valid_name(&row.name) {
         return Err(Error::invalid("mailbox row"));
     }
     Ok(())
-}
-
-fn valid_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    (1..=200).contains(&bytes.len()) && !bytes.contains(&0)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -510,10 +453,7 @@ fn load_contacts(
         if !contact_complete(bucket, prefix, account, &doc)? {
             continue;
         }
-        let Some(file) = file_of(&meta.key) else {
-            continue;
-        };
-        if file.seq != doc.seq || !key::sha256_hex(&body).starts_with(file.hash16) {
+        if !body_matches_key(&meta.key, &body, doc.seq) {
             continue;
         }
         docs.push(StoredContact {
@@ -540,85 +480,222 @@ struct ContactView {
 }
 
 fn project_contacts(docs: &[StoredContact]) -> ContactView {
-    let start = docs
-        .iter()
-        .filter(|doc| doc.confirmed && doc.doc.kind == Kind::Snapshot)
-        .min_by(|left, right| {
-            right
-                .doc
-                .seq
-                .cmp(&left.doc.seq)
-                .then_with(|| left.key.cmp(&right.key))
-        });
-    let start_seq = start.map_or(0, |doc| doc.doc.seq);
-    let confirmed: Vec<&StoredContact> = docs
-        .iter()
-        .filter(|doc| doc.confirmed && doc.doc.seq >= start_seq)
-        .collect();
-    let mut chain = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut tip_seq = start_seq;
-    let mut tip_rows = start.map(|doc| doc.doc.rows.clone()).unwrap_or_default();
-    if let Some(start) = start {
-        seen.insert(start.key.clone());
-        chain.push(start.key.clone());
+    let view = project(docs.iter().map(contact_node), |row| row.id.as_str());
+    ContactView {
+        seq: view.seq,
+        fork: view.fork,
+        rows: view.rows,
     }
+}
+
+fn contact_node(doc: &StoredContact) -> Node<'_, ContactRow> {
+    Node {
+        key: doc.key.as_str(),
+        seq: doc.doc.seq,
+        parent: doc.doc.parent,
+        kind: doc.doc.kind,
+        confirmed: doc.confirmed,
+        rows: doc.doc.rows.as_slice(),
+    }
+}
+
+struct Node<'a, T> {
+    key: &'a str,
+    seq: u64,
+    parent: u64,
+    kind: Kind,
+    confirmed: bool,
+    rows: &'a [T],
+}
+
+struct Projected<T> {
+    seq: u64,
+    fork: bool,
+    rows: Vec<T>,
+}
+
+struct Walk {
+    tip_seq: u64,
+    chain: Vec<usize>,
+    losing_roots: Vec<usize>,
+    fork: bool,
+}
+
+fn project<'a, T: Clone + 'a>(
+    nodes: impl Iterator<Item = Node<'a, T>>,
+    id_of: impl Fn(&T) -> &str,
+) -> Projected<T> {
+    let nodes: Vec<Node<'_, T>> = nodes.collect();
+    let walked = walk_chain(&nodes);
+    let losing = losing_set(&nodes, &walked.losing_roots);
+    let sets = id_sets(&nodes, &id_of);
+    let fork = walked.fork
+        || off_chain(&nodes, &walked.chain)
+        || shared_parent(&nodes)
+        || snapshot_omits(&nodes, &sets)
+        || child_omits(&nodes, &sets);
+    Projected {
+        seq: walked.tip_seq,
+        fork,
+        rows: union_rows(&nodes, &losing, &id_of),
+    }
+}
+
+fn walk_chain<T>(nodes: &[Node<'_, T>]) -> Walk {
     let mut fork = false;
+    let mut chain = Vec::new();
+    let mut losing_roots = Vec::new();
+    let mut current_seq = 0;
+    let mut current = None;
+    if let Some(start) = newest_snapshot(nodes) {
+        chain.push(start);
+        current_seq = nodes[start].seq;
+        current = Some(start);
+    }
     loop {
-        let mut kids: Vec<&&StoredContact> = confirmed
+        let mut kids: Vec<usize> = nodes
             .iter()
-            .filter(|doc| {
-                doc.doc.parent == tip_seq
-                    && !chain.iter().any(|key| key == &doc.key)
-                    && contacts_extend(&tip_rows, &doc.doc.rows)
+            .enumerate()
+            .filter(|(index, node)| {
+                node.confirmed
+                    && node.parent == current_seq
+                    && Some(*index) != current
+                    && !chain.contains(index)
             })
+            .map(|(index, _)| index)
             .collect();
-        kids.sort_by(|left, right| left.key.cmp(&right.key));
+        kids.sort_by(|left, right| nodes[*left].key.cmp(nodes[*right].key));
         if kids.len() > 1 {
             fork = true;
+            losing_roots.extend(kids.iter().skip(1).copied());
         }
         let Some(next) = kids.first().copied() else {
             break;
         };
-        if !seen.insert(next.key.clone()) {
-            fork = true;
-            break;
-        }
-        chain.push(next.key.clone());
-        tip_seq = next.doc.seq;
-        tip_rows.clone_from(&next.doc.rows);
+        chain.push(next);
+        current_seq = nodes[next].seq;
+        current = Some(next);
     }
-    if confirmed
-        .iter()
-        .any(|doc| !chain.iter().any(|key| key == &doc.key))
-    {
-        fork = true;
-    }
-    let mut seen_parent = BTreeSet::new();
-    for doc in &confirmed {
-        if !seen_parent.insert(doc.doc.parent) {
-            fork = true;
-        }
-    }
-    let mut ordered = confirmed.clone();
-    ordered.sort_by(|left, right| left.key.cmp(&right.key));
-    let mut rows = BTreeMap::new();
-    for doc in ordered {
-        for row in &doc.doc.rows {
-            rows.entry(row.id.clone()).or_insert_with(|| row.clone());
-        }
-    }
-    ContactView {
-        seq: if chain.is_empty() { 0 } else { tip_seq },
+    Walk {
+        tip_seq: if chain.is_empty() { 0 } else { current_seq },
+        chain,
+        losing_roots,
         fork,
-        rows: rows.into_values().collect(),
     }
 }
 
-fn contacts_extend(parent: &[ContactRow], child: &[ContactRow]) -> bool {
-    parent
+fn newest_snapshot<T>(nodes: &[Node<'_, T>]) -> Option<usize> {
+    let mut best = None;
+    for (index, node) in nodes.iter().enumerate() {
+        if !node.confirmed || node.kind != Kind::Snapshot {
+            continue;
+        }
+        let replace = best.is_none_or(|old: usize| {
+            node.seq > nodes[old].seq || (node.seq == nodes[old].seq && node.key < nodes[old].key)
+        });
+        if replace {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+fn losing_set<T>(nodes: &[Node<'_, T>], roots: &[usize]) -> BTreeSet<usize> {
+    let mut losing: BTreeSet<usize> = roots.iter().copied().collect();
+    loop {
+        let mut added = false;
+        for (index, node) in nodes.iter().enumerate() {
+            if losing.contains(&index) {
+                continue;
+            }
+            let child = nodes.iter().enumerate().any(|(parent, other)| {
+                losing.contains(&parent)
+                    && node.parent == other.seq
+                    && index != parent
+                    && node.seq != other.seq
+            });
+            if child {
+                losing.insert(index);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    losing
+}
+
+fn off_chain<T>(nodes: &[Node<'_, T>], chain: &[usize]) -> bool {
+    nodes
         .iter()
-        .all(|row| child.iter().any(|other| other.id == row.id))
+        .enumerate()
+        .any(|(index, node)| node.confirmed && !chain.contains(&index))
+}
+
+fn shared_parent<T>(nodes: &[Node<'_, T>]) -> bool {
+    let mut seen = BTreeSet::new();
+    nodes
+        .iter()
+        .filter(|node| node.confirmed)
+        .any(|node| !seen.insert(node.parent))
+}
+
+fn id_sets<T>(nodes: &[Node<'_, T>], id_of: &impl Fn(&T) -> &str) -> Vec<BTreeSet<String>> {
+    nodes
+        .iter()
+        .map(|node| node.rows.iter().map(id_of).map(str::to_string).collect())
+        .collect()
+}
+
+fn snapshot_omits<T>(nodes: &[Node<'_, T>], sets: &[BTreeSet<String>]) -> bool {
+    nodes.iter().enumerate().any(|(index, snap)| {
+        snap.kind == Kind::Snapshot
+            && nodes.iter().enumerate().any(|(older, other)| {
+                other.seq < snap.seq && sets[older].iter().any(|id| !sets[index].contains(id))
+            })
+    })
+}
+
+fn child_omits<T>(nodes: &[Node<'_, T>], sets: &[BTreeSet<String>]) -> bool {
+    nodes.iter().enumerate().any(|(index, child)| {
+        nodes.iter().enumerate().any(|(parent, other)| {
+            other.seq == child.parent
+                && other.seq != child.seq
+                && sets[parent].iter().any(|id| !sets[index].contains(id))
+        })
+    })
+}
+
+fn union_rows<T: Clone>(
+    nodes: &[Node<'_, T>],
+    losing: &BTreeSet<usize>,
+    id_of: &impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    order.sort_by(|left, right| nodes[*left].key.cmp(nodes[*right].key));
+    let mut rows = BTreeMap::new();
+    for index in &order {
+        if losing.contains(index) {
+            continue;
+        }
+        for row in nodes[*index].rows {
+            rows.insert(id_of(row).to_string(), row.clone());
+        }
+    }
+    for index in &order {
+        if !losing.contains(index) {
+            continue;
+        }
+        for row in nodes[*index].rows {
+            let id = id_of(row);
+            if rows.contains_key(id) {
+                continue;
+            }
+            rows.insert(id.to_string(), row.clone());
+        }
+    }
+    rows.into_values().collect()
 }
 
 fn merge_contacts(prev: &[ContactRow], incoming: &[ContactRow]) -> Result<Vec<ContactRow>, Error> {
@@ -628,7 +705,7 @@ fn merge_contacts(prev: &[ContactRow], incoming: &[ContactRow]) -> Result<Vec<Co
     }
     let mut seen = BTreeSet::new();
     for row in incoming {
-        if !valid_id(&row.id)
+        if !valid_jmap_id(&row.id)
             || !crate::manifest::is_hex64(&row.vcf)
             || !crate::manifest::is_hex64(&row.json)
         {
@@ -694,7 +771,7 @@ fn put_contact(bucket: &impl Bucket, prefix: &str, doc: &ContactDoc) -> Result<S
 }
 
 fn check_list(doc: &ListDoc) -> Result<(), Error> {
-    if doc.uidvalidity != 1 || doc.seq < 1 || (doc.seq == 1 && doc.parent != 0) {
+    if doc.uidvalidity != 1 || doc.seq < 1 || doc.parent >= doc.seq {
         return Err(Error::invalid("mailbox list header"));
     }
     match doc.kind {
@@ -724,7 +801,7 @@ fn check_list(doc: &ListDoc) -> Result<(), Error> {
 }
 
 fn check_contact(doc: &ContactDoc) -> Result<(), Error> {
-    if doc.seq < 1 || (doc.seq == 1 && doc.parent != 0) {
+    if doc.seq < 1 || doc.parent >= doc.seq {
         return Err(Error::invalid("contact header"));
     }
     match doc.kind {
@@ -737,7 +814,7 @@ fn check_contact(doc: &ContactDoc) -> Result<(), Error> {
     }
     let mut prev = String::new();
     for (index, row) in doc.rows.iter().enumerate() {
-        if !valid_id(&row.id)
+        if !valid_jmap_id(&row.id)
             || !crate::manifest::is_hex64(&row.vcf)
             || !crate::manifest::is_hex64(&row.json)
         {
@@ -923,6 +1000,11 @@ fn file_of(key: &str) -> Option<SeqFile<'_>> {
     key.rsplit('/').next().and_then(key::parse_seq_file)
 }
 
+fn body_matches_key(key: &str, body: &[u8], seq: u64) -> bool {
+    file_of(key)
+        .is_some_and(|file| file.seq == seq && key::sha256_hex(body).starts_with(file.hash16))
+}
+
 fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -993,8 +1075,140 @@ struct RawState {
 }
 
 #[cfg(test)]
+#[allow(unused_must_use)]
 mod tests {
-    use super::{parse_contact, parse_list};
+    use serde_json::{Map, Value};
+
+    use super::{
+        load_mailbox_list, parse_contact, parse_list, resume_heads, MailboxRole, MailboxRow,
+    };
+    use crate::bucket::Bucket;
+    use crate::key::{self, hash16};
+    use crate::manifest::JmapState;
+    use crate::memory::MemoryStore;
+    use crate::resume::Resume;
+
+    fn state(email: &str) -> JmapState {
+        JmapState::new(email, "m1", "c1", "a1").unwrap()
+    }
+
+    fn row(id: &str, name: &str) -> MailboxRow {
+        MailboxRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            role: if id == "in" {
+                Some(MailboxRole::Inbox)
+            } else {
+                None
+            },
+        }
+    }
+
+    fn state_value(email: &str) -> Value {
+        let mut map = Map::new();
+        map.insert("AddressBook".to_string(), Value::from("a1"));
+        map.insert("ContactCard".to_string(), Value::from("c1"));
+        map.insert("Email".to_string(), Value::from(email));
+        map.insert("Mailbox".to_string(), Value::from("m1"));
+        Value::Object(map)
+    }
+
+    fn list_body(
+        seq: u64,
+        parent: u64,
+        kind: &str,
+        rows: &[MailboxRow],
+        email: Option<&str>,
+    ) -> Vec<u8> {
+        let mut stored = rows.to_vec();
+        stored.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut map = Map::new();
+        map.insert("account".to_string(), Value::from("acct"));
+        if let Some(email) = email {
+            map.insert("jmap_state".to_string(), state_value(email));
+        }
+        map.insert("kind".to_string(), Value::from(kind));
+        map.insert("parent".to_string(), Value::from(parent));
+        map.insert(
+            "rows".to_string(),
+            Value::Array(
+                stored
+                    .iter()
+                    .map(|row| {
+                        let mut item = Map::new();
+                        item.insert("id".to_string(), Value::from(row.id.as_str()));
+                        item.insert("name".to_string(), Value::from(row.name.as_str()));
+                        item.insert(
+                            "role".to_string(),
+                            match row.role {
+                                Some(MailboxRole::Inbox) => Value::from("inbox"),
+                                None => Value::Null,
+                            },
+                        );
+                        Value::Object(item)
+                    })
+                    .collect(),
+            ),
+        );
+        map.insert("seq".to_string(), Value::from(seq));
+        map.insert("uidvalidity".to_string(), Value::from(1));
+        map.insert("v".to_string(), Value::from(1));
+        let body = serde_json::to_vec(&Value::Object(map)).unwrap();
+        parse_list(&body).unwrap();
+        body
+    }
+
+    fn plant_list(
+        store: &MemoryStore,
+        seq: u64,
+        parent: u64,
+        kind: &str,
+        rows: &[MailboxRow],
+        email: Option<&str>,
+    ) {
+        let body = list_body(seq, parent, kind, rows, email);
+        let key = key::mailbox_snapshot_key("", "acct", seq, &hash16(&body));
+        store.plant(&key, &body);
+    }
+
+    fn contact_body(seq: u64, parent: u64, kind: &str, email: Option<&str>) -> Vec<u8> {
+        let mut map = Map::new();
+        map.insert("account".to_string(), Value::from("acct"));
+        map.insert("entries".to_string(), Value::Array(Vec::new()));
+        if let Some(email) = email {
+            map.insert("jmap_state".to_string(), state_value(email));
+        }
+        map.insert("kind".to_string(), Value::from(kind));
+        map.insert("parent".to_string(), Value::from(parent));
+        map.insert("seq".to_string(), Value::from(seq));
+        map.insert("v".to_string(), Value::from(1));
+        let body = serde_json::to_vec(&Value::Object(map)).unwrap();
+        parse_contact(&body).unwrap();
+        body
+    }
+
+    fn ids_of(store: &MemoryStore) -> Vec<String> {
+        load_mailbox_list(store, "acct")
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
+    fn contact_json(store: &MemoryStore, data_key: &str, id: &str) -> String {
+        let body = store.get(data_key).unwrap().unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["json"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
 
     #[test]
     fn a_null_jmap_state_on_a_delta_is_invalid() {
@@ -1007,5 +1221,281 @@ mod tests {
         let contact_absent =
             br#"{"account":"acct","entries":[],"kind":"delta","parent":0,"seq":1,"v":1}"#;
         assert!(parse_contact(contact_absent).unwrap().jmap_state.is_none());
+    }
+
+    #[test]
+    fn a_parent_at_or_above_seq_is_invalid() {
+        let list = br#"{"account":"acct","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","parent":3,"rows":[],"seq":3,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(list).is_err());
+        let above = br#"{"account":"acct","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","parent":4,"rows":[],"seq":3,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(above).is_err());
+        let contacts = br#"{"account":"acct","entries":[],"jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","parent":3,"seq":3,"v":1}"#;
+        assert!(parse_contact(contacts).is_err());
+        let later = br#"{"account":"acct","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","parent":0,"rows":[],"seq":4,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(later).is_ok());
+    }
+
+    #[test]
+    fn a_rename_stays_visible() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Mail")], &state("s2")).unwrap();
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(loaded.rows[0].name, "Mail");
+        assert!(!loaded.fork);
+    }
+
+    #[test]
+    fn a_crash_before_confirm_stays_visible() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        store.fail_after(1);
+        assert!(super::commit_mailbox_list(
+            &store,
+            "acct",
+            &[row("in", "Inbox"), row("sent", "Sent")],
+            &state("s2"),
+        )
+        .is_err());
+        assert_eq!(ids_of(&store), vec!["in".to_string(), "sent".to_string()]);
+    }
+
+    #[test]
+    fn an_older_id_stays_when_a_snapshot_omits_it() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(
+            &store,
+            "acct",
+            &[row("in", "Inbox"), row("sent", "Sent")],
+            &state("s1"),
+        )
+        .unwrap();
+        plant_list(&store, 10, 1, "snapshot", &[row("in", "Mail")], Some("s9"));
+        plant_list(&store, 11, 10, "confirm", &[row("in", "Mail")], Some("s9"));
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(
+            loaded
+                .rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("in", "Mail"), ("sent", "Sent")]
+        );
+        assert!(loaded.fork);
+    }
+
+    #[test]
+    fn a_child_that_omits_a_parent_id_still_emits_it() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(
+            &store,
+            "acct",
+            &[row("in", "Inbox"), row("sent", "Sent")],
+            &state("s1"),
+        )
+        .unwrap();
+        plant_list(&store, 3, 1, "delta", &[row("in", "Mail")], None);
+        plant_list(&store, 4, 3, "confirm", &[row("in", "Mail")], Some("s2"));
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(
+            loaded
+                .rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("in", "Mail"), ("sent", "Sent")]
+        );
+        assert!(loaded.fork);
+    }
+
+    #[test]
+    fn shared_children_keep_the_lowest_key_and_both_ids() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        plant_list(
+            &store,
+            3,
+            1,
+            "delta",
+            &[row("in", "Low"), row("b", "B")],
+            None,
+        );
+        plant_list(
+            &store,
+            4,
+            3,
+            "confirm",
+            &[row("in", "Low"), row("b", "B")],
+            Some("low"),
+        );
+        plant_list(
+            &store,
+            5,
+            1,
+            "delta",
+            &[row("in", "High"), row("c", "C")],
+            None,
+        );
+        plant_list(
+            &store,
+            6,
+            5,
+            "confirm",
+            &[row("in", "High"), row("c", "C")],
+            Some("high"),
+        );
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        let inbox = loaded.rows.iter().find(|row| row.id == "in").unwrap();
+        assert_eq!(inbox.name, "Low");
+        assert_eq!(
+            ids_of(&store),
+            vec!["b".to_string(), "c".to_string(), "in".to_string()]
+        );
+        assert!(loaded.fork);
+    }
+
+    #[test]
+    fn a_card_update_stays_visible() {
+        let store = MemoryStore::new("");
+        super::commit_contacts(
+            &store,
+            "acct",
+            &[crate::catalog::ContactIn {
+                id: "c".to_string(),
+                vcf: b"v1".to_vec(),
+                json: b"{}".to_vec(),
+            }],
+            &state("s1"),
+        )
+        .unwrap();
+        super::commit_contacts(
+            &store,
+            "acct",
+            &[crate::catalog::ContactIn {
+                id: "c".to_string(),
+                vcf: b"v1".to_vec(),
+                json: br#"{"n":1}"#.to_vec(),
+            }],
+            &state("s2"),
+        )
+        .unwrap();
+        let ack = super::commit_contacts(&store, "acct", &[], &state("s3")).unwrap();
+        assert_eq!(
+            contact_json(&store, &ack.data_key, "c"),
+            key::sha256_hex(br#"{"n":1}"#)
+        );
+        assert!(!ack.fork);
+    }
+
+    #[test]
+    fn a_crashed_contact_stays_visible() {
+        let store = MemoryStore::new("");
+        super::commit_contacts(
+            &store,
+            "acct",
+            &[crate::catalog::ContactIn {
+                id: "c".to_string(),
+                vcf: b"v1".to_vec(),
+                json: b"{}".to_vec(),
+            }],
+            &state("s1"),
+        )
+        .unwrap();
+        store.fail_after(3);
+        assert!(super::commit_contacts(
+            &store,
+            "acct",
+            &[crate::catalog::ContactIn {
+                id: "d".to_string(),
+                vcf: b"v2".to_vec(),
+                json: b"{\"d\":1}".to_vec(),
+            }],
+            &state("s2"),
+        )
+        .is_err());
+        let ack = super::commit_contacts(&store, "acct", &[], &state("s3")).unwrap();
+        let body = store.get(&ack.data_key).unwrap().unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let mut ids: Vec<_> = value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["c", "d"]);
+    }
+
+    #[test]
+    fn resume_rejects_a_list_body_that_misses_its_key() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        let body = list_body(8, 2, "confirm", &[row("in", "Inbox")], Some("evil"));
+        let wrong_hash = key::mailbox_snapshot_key("", "acct", 8, "0000000000000000");
+        store.plant(&wrong_hash, &body);
+        let wrong_seq = list_body(4, 2, "confirm", &[row("in", "Inbox")], Some("evil"));
+        let seq_key = key::mailbox_snapshot_key("", "acct", 9, &hash16(&wrong_seq));
+        store.plant(&seq_key, &wrong_seq);
+        let heads = resume_heads(&store, "", "acct").unwrap();
+        assert!(heads.iter().all(|head| head.seq != 8 && head.seq != 4));
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resume_rejects_a_contact_body_that_misses_its_key() {
+        let store = MemoryStore::new("");
+        super::commit_contacts(
+            &store,
+            "acct",
+            &[crate::catalog::ContactIn {
+                id: "c".to_string(),
+                vcf: b"v1".to_vec(),
+                json: b"{}".to_vec(),
+            }],
+            &state("s1"),
+        )
+        .unwrap();
+        let body = contact_body(8, 2, "confirm", Some("evil"));
+        let wrong_hash = key::contact_snapshot_key("", "acct", 8, "0000000000000000");
+        store.plant(&wrong_hash, &body);
+        let heads = resume_heads(&store, "", "acct").unwrap();
+        assert!(heads.iter().all(|head| head.seq != 8));
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fork_is_not_a_token() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        plant_list(
+            &store,
+            4,
+            1,
+            "confirm",
+            &[row("in", "Inbox")],
+            Some("other"),
+        );
+        assert_eq!(store.sync_state("acct").unwrap(), Resume::Fork);
+    }
+
+    #[test]
+    fn a_confirm_without_state_is_not_a_candidate() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        let body = br#"{"account":"acct","kind":"confirm","parent":1,"rows":[{"id":"in","name":"Inbox","role":"inbox"}],"seq":4,"uidvalidity":1,"v":1}"#;
+        let key = key::mailbox_snapshot_key("", "acct", 4, &hash16(body));
+        store.plant(&key, body);
+        let heads = resume_heads(&store, "", "acct").unwrap();
+        assert!(heads.iter().all(|head| head.seq != 4));
+        match store.sync_state("acct").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected state, got {other:?}"),
+        }
     }
 }
