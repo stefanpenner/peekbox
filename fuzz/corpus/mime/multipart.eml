@@ -1,0 +1,8 @@
+From: Ada <ada@example.com>
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: text/plain
+
+Hi
+--b--
