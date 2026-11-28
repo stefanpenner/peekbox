@@ -51,8 +51,9 @@ pub(crate) struct ChainRead {
 /// Build the view. Invalid and incomplete manifests are skipped.
 ///
 /// Every complete manifest contributes its `jmap_id`s. A newer snapshot does not hide an older id.
-/// The wire uid is [`synth_uid`] of that id. A confirm stamp shares its parent with the next data
-/// manifest. Fork counts confirmed manifests, so that pair is not a fork.
+/// The wire uid is [`synth_uid`] of that id. The oldest key that holds the id claims it.
+/// A confirm stamp shares its parent with the next data manifest.
+/// Fork counts confirmed manifests, so that pair is not a fork.
 /// Two complete confirm manifests that share a parent are a fork.
 /// A confirmed ancestor of the newest snapshot is not a fork.
 /// On one chain, a later confirmed manifest supplies flags and the internal date.
@@ -355,11 +356,15 @@ fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
     let mut ordered = loaded.to_vec();
     ordered.sort_by(|left, right| left.key.cmp(&right.key));
     let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut used = BTreeSet::new();
     for item in &ordered {
         for entry in &item.manifest.entries {
             match fields.get_mut(&entry.jmap_id) {
                 None => {
-                    fields.insert(entry.jmap_id.clone(), entry.clone());
+                    let mut kept = entry.clone();
+                    kept.uid = synth_uid(&kept.jmap_id, &used)?;
+                    used.insert(kept.uid);
+                    fields.insert(kept.jmap_id.clone(), kept);
                 }
                 Some(kept) if item.confirmed && !shared.contains(&entry.jmap_id) => {
                     kept.flags.clone_from(&entry.flags);
@@ -369,18 +374,7 @@ fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
             }
         }
     }
-    let mut ids: Vec<String> = fields.keys().cloned().collect();
-    ids.sort();
-    let mut used = BTreeSet::new();
-    let mut entries = Vec::new();
-    for id in ids {
-        let Some(mut entry) = fields.remove(&id) else {
-            continue;
-        };
-        entry.uid = synth_uid(&id, &used)?;
-        used.insert(entry.uid);
-        entries.push(entry);
-    }
+    let mut entries: Vec<Entry> = fields.into_values().collect();
     entries.sort_by_key(|entry| entry.uid);
     Ok(entries)
 }
@@ -634,6 +628,52 @@ mod tests {
         let new = ids(&next);
         assert_eq!(new[0], old[0]);
         assert_eq!(new[1].0, "B");
+    }
+
+    #[test]
+    fn a_later_key_keeps_the_older_id_wire_uid() {
+        let old_id = "c91ff961dafb8451";
+        let new_id = "c3e6ad9eba522318";
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, old_id)], 2);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, old_id)], 2);
+        let before = view(&[raw(&snap), raw(&stamp)]);
+        assert_eq!(before.uidvalidity, 1);
+        assert_eq!(before.entries[0].uid, 4_033_028_291);
+        assert_ne!(before.entries[0].uid, 1);
+        let delta = manifest(
+            3,
+            1,
+            Kind::Delta,
+            None,
+            vec![entry(1, old_id), entry(2, new_id)],
+            3,
+        );
+        let delta_stamp = manifest(
+            4,
+            3,
+            Kind::Confirm,
+            Some("s2"),
+            vec![entry(1, old_id), entry(2, new_id)],
+            3,
+        );
+        let next = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
+        assert_eq!(next.uidvalidity, 1);
+        assert!(!next.fork);
+        let kept = next
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == old_id)
+            .unwrap();
+        let added = next
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == new_id)
+            .unwrap();
+        assert_eq!(kept.uid, 4_033_028_291);
+        assert_ne!(added.uid, kept.uid);
+        assert_eq!(kept.flags, vec!["\\Seen".to_string()]);
+        assert_ne!(kept.uid, 1);
+        assert_ne!(added.uid, 2);
     }
 
     #[test]
