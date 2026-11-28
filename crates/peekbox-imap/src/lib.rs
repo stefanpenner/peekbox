@@ -16,4 +16,6 @@ pub mod reject;
 pub mod section;
 pub mod seqset;
 
-pub use session::{literal_header_end, literal_reject, serve_plain, LiteralReject, Session};
+pub use session::{
+    id_reply, literal_header_end, literal_reject, serve_plain, LiteralReject, Session,
+};

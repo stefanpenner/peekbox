@@ -470,7 +470,9 @@ fn list_data(wire_name: &str, lsub: bool) -> Vec<u8> {
     wire::data_line(data)
 }
 
-fn id_reply(tag: &Tag<'_>) -> Vec<u8> {
+/// Build the ID reply. Login does not change these bytes.
+#[must_use]
+pub fn id_reply(tag: &Tag<'_>) -> Vec<u8> {
     let Ok(name_key) = IString::try_from("name") else {
         return wire::bad(tag, "id");
     };

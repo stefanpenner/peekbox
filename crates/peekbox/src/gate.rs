@@ -11,7 +11,7 @@ use imap_codec::imap_types::secret::Secret;
 use imap_codec::{AuthenticateDataCodec, CommandCodec};
 use peekbox_auth::{login_username, Directory, User};
 use peekbox_imap::reject::is_write;
-use peekbox_imap::{literal_reject, LiteralReject};
+use peekbox_imap::{id_reply, literal_reject, LiteralReject};
 use zeroize::Zeroize;
 
 use crate::wire;
@@ -360,6 +360,9 @@ impl Gate {
     }
 
     fn dispatch(&mut self, command: &Command<'_>) -> Vec<u8> {
+        if let CommandBody::Id { .. } = &command.body {
+            return id_reply(&command.tag);
+        }
         if is_write(command.body.name()) {
             return wire::no(&command.tag, Some(Code::ReadOnly), "read-only");
         }
@@ -585,7 +588,9 @@ fn needs_auth(body: &CommandBody<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use imap_codec::imap_types::core::Tag;
     use peekbox_auth::Directory;
+    use peekbox_imap::id_reply;
 
     use super::Gate;
 
@@ -723,5 +728,16 @@ mod tests {
         let next = String::from_utf8_lossy(&logged_out.push(b"!!!!\r\nA2 NOOP\r\n")).into_owned();
         assert!(next.contains("A1 NO"), "{next}");
         assert!(next.lines().any(|line| line.starts_with("A2 OK")), "{next}");
+    }
+
+    #[test]
+    fn id_before_login_matches_the_post_login_reply() {
+        let tag = Tag::try_from("A1".to_string()).expect("tag");
+        let want = id_reply(&tag);
+        let mut pre = gate();
+        let got = pre.push(b"A1 ID NIL\r\n");
+        let text = String::from_utf8_lossy(&got);
+        assert!(!text.contains("not authenticated"), "{text}");
+        assert_eq!(got, want);
     }
 }
