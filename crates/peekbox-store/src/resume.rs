@@ -40,6 +40,8 @@ pub enum Resume {
 /// Pick sync tokens. A delta is not a candidate. A confirm whose parent is absent is not a candidate.
 ///
 /// Parents are compared inside one tree. Two trees may both use parent 1. That is not a fork.
+/// A confirm and the next snapshot may share a parent. That pair is one chain.
+/// Two confirms that share a parent are a fork.
 ///
 /// # Errors
 ///
@@ -122,16 +124,40 @@ fn has_child(row: &ResumeRow, rows: &[&ResumeRow]) -> bool {
 }
 
 fn shared_parent(rows: &[&ResumeRow]) -> bool {
-    for (index, row) in rows.iter().enumerate() {
-        if rows
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        if !seen.insert(row.parent) {
+            continue;
+        }
+        let shared = rows
             .iter()
-            .skip(index + 1)
-            .any(|other| other.parent == row.parent)
-        {
+            .filter(|other| other.parent == row.parent)
+            .count()
+            > 1;
+        if shared && !one_chain(rows, row.parent) {
             return true;
         }
     }
     false
+}
+
+fn one_chain(rows: &[&ResumeRow], parent: u64) -> bool {
+    let mut confirm = None;
+    let mut snapshot = None;
+    for row in rows {
+        if row.parent != parent {
+            continue;
+        }
+        match row.kind {
+            Kind::Confirm if confirm.is_none() => confirm = Some(*row),
+            Kind::Snapshot if snapshot.is_none() => snapshot = Some(*row),
+            Kind::Confirm | Kind::Snapshot | Kind::Delta => return false,
+        }
+    }
+    match (confirm, snapshot) {
+        (Some(confirm), Some(snapshot)) => snapshot.seq > confirm.seq,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +254,53 @@ mod tests {
         let mut forked = rows.to_vec();
         forked.push(row_in("mail/box", "e", 3, 1, Kind::Confirm, Some("s3"), 3));
         assert_eq!(sync_state(&forked).unwrap(), Resume::Fork);
+    }
+
+    #[test]
+    fn a_confirmed_parent_snapshot_is_not_a_fork() {
+        let rows = [
+            row("parent", 1, 0, Kind::Snapshot, Some("s1")),
+            row("child", 2, 1, Kind::Snapshot, Some("s2")),
+            row("stamp", 3, 2, Kind::Confirm, Some("s2")),
+        ];
+        match sync_state(&rows).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s2"),
+            other => panic!("expected state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_linear_snapshot_chain_is_not_a_fork() {
+        let chain = [
+            row("a", 1, 0, Kind::Snapshot, Some("s1")),
+            row("b", 2, 1, Kind::Confirm, Some("s2")),
+            row("c", 3, 1, Kind::Snapshot, Some("s3")),
+            row("d", 4, 3, Kind::Confirm, Some("s4")),
+        ];
+        match sync_state(&chain).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s4"),
+            other => panic!("expected the highest token, got {other:?}"),
+        }
+
+        let list = [
+            row_in("mailboxes", "a", 1, 0, Kind::Snapshot, Some("s1"), 1),
+            row_in("mailboxes", "b", 2, 1, Kind::Confirm, Some("s2"), 1),
+            row_in("mailboxes", "c", 3, 1, Kind::Snapshot, Some("s3"), 1),
+            row_in("mailboxes", "d", 4, 3, Kind::Confirm, Some("s4"), 1),
+        ];
+        match sync_state(&list).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s4"),
+            other => panic!("expected the list token, got {other:?}"),
+        }
+
+        let mut forked = chain.to_vec();
+        forked.push(row("e", 5, 1, Kind::Confirm, Some("s5")));
+        assert_eq!(sync_state(&forked).unwrap(), Resume::Fork);
+
+        let mut branched = chain.to_vec();
+        branched.push(row("f", 6, 1, Kind::Snapshot, Some("s6")));
+        branched.push(row("g", 7, 6, Kind::Confirm, Some("s7")));
+        assert_eq!(sync_state(&branched).unwrap(), Resume::Fork);
     }
 
     fn kind_from(value: &serde_json::Value) -> Kind {
