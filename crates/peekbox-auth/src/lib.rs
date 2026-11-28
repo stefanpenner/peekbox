@@ -3,6 +3,7 @@
 //! The crate does not speak IMAP. The only network call is Authelia introspection.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod bearer;
 mod config;

@@ -2,6 +2,7 @@
 //! A reader uses [`ReadStore`]. A writer uses [`CommitStore`].
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod bucket;
 mod read;

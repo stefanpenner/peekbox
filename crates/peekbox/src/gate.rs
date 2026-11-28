@@ -11,6 +11,7 @@ use imap_codec::imap_types::secret::Secret;
 use imap_codec::{AuthenticateDataCodec, CommandCodec};
 use peekbox_auth::{login_username, Directory, User};
 use peekbox_imap::reject::is_write;
+use peekbox_imap::{literal_reject, LiteralReject};
 use zeroize::Zeroize;
 
 use crate::wire;
@@ -276,38 +277,24 @@ impl Gate {
         let Some(parsed) = wire::owned_tag(tag) else {
             return self.missed_untagged(buffer);
         };
-        let Some(at) = peekbox_imap::literal_header_end(&buffer, length) else {
-            return self.missed_literal(buffer, &parsed);
-        };
-        let need = usize::try_from(length).unwrap_or(usize::MAX);
-        let have = buffer.len().saturating_sub(at);
-        let write = prefix_is_write(&buffer[..at]);
-        if mode == LiteralMode::Sync {
-            self.buffer = buffer[at..].to_vec();
-        } else if have < need {
-            self.discard = need - have;
-            self.buffer.clear();
-        } else {
-            self.buffer = buffer[at + need..].to_vec();
+        match literal_reject(buffer, length, mode) {
+            LiteralReject::Need(buffer) => {
+                self.buffer = buffer;
+                Action::Need
+            }
+            LiteralReject::Bad { rest, discard } => {
+                self.buffer = rest;
+                self.discard = discard;
+                self.notes.push(Note::Fail(Fail::Parse));
+                Action::Out(wire::bad(&parsed, "literal"))
+            }
+            LiteralReject::ReadOnly { rest, discard } => {
+                self.buffer = rest;
+                self.discard = discard;
+                self.notes.push(Note::Fail(Fail::Parse));
+                Action::Out(wire::no(&parsed, Some(Code::ReadOnly), "read-only"))
+            }
         }
-        self.notes.push(Note::Fail(Fail::Parse));
-        let out = if write {
-            wire::no(&parsed, Some(Code::ReadOnly), "read-only")
-        } else {
-            wire::bad(&parsed, "literal")
-        };
-        Action::Out(out)
-    }
-
-    fn missed_literal(&mut self, mut buffer: Vec<u8>, tag: &Tag<'_>) -> Action {
-        let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
-            self.buffer = buffer;
-            return Action::Need;
-        };
-        buffer.drain(..=nl);
-        self.buffer = buffer;
-        self.notes.push(Note::Fail(Fail::Parse));
-        Action::Out(wire::bad(tag, "literal"))
     }
 
     fn missed_untagged(&mut self, mut buffer: Vec<u8>) -> Action {
@@ -559,14 +546,6 @@ fn needs_auth(body: &CommandBody<'_>) -> bool {
             | CommandBody::Login { .. }
             | CommandBody::Authenticate { .. }
     )
-}
-
-fn prefix_is_write(prefix: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(prefix);
-    let mut parts = text.split(' ').filter(|part| !part.is_empty());
-    let _ = parts.next();
-    let rest = parts.collect::<Vec<_>>().join(" ");
-    is_write(&rest)
 }
 
 #[cfg(test)]

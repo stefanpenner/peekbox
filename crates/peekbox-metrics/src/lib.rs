@@ -5,6 +5,7 @@
 //! Pass an empty `account` before auth.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use prometheus_client::encoding::prometheus_text::encode;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};

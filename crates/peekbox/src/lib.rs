@@ -2,6 +2,7 @@
 //! A socket checks auth, then one session serves a store snapshot.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod config;
 mod error;

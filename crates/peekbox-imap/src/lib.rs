@@ -2,6 +2,7 @@
 //! A session parses a client line and answers from one store snapshot.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod body;
 mod fetch;
@@ -15,4 +16,4 @@ pub mod reject;
 pub mod section;
 pub mod seqset;
 
-pub use session::{literal_header_end, serve_plain, Session};
+pub use session::{literal_header_end, literal_reject, serve_plain, LiteralReject, Session};
