@@ -527,7 +527,7 @@ fn project<'a, T: Clone + 'a>(
 ) -> Projected<T> {
     let nodes: Vec<Node<'_, T>> = nodes.collect();
     let walked = walk_chain(&nodes);
-    let losing = losing_set(&nodes, &walked.losing_roots);
+    let losing = losing_set(&nodes, &walked.losing_roots, &walked.chain);
     let sets = id_sets(&nodes, &id_of);
     let fork = walked.fork
         || off_chain(&nodes, &walked.chain)
@@ -600,12 +600,14 @@ fn newest_snapshot<T>(nodes: &[Node<'_, T>]) -> Option<usize> {
     best
 }
 
-fn losing_set<T>(nodes: &[Node<'_, T>], roots: &[usize]) -> BTreeSet<usize> {
+fn losing_set<T>(nodes: &[Node<'_, T>], roots: &[usize], chain: &[usize]) -> BTreeSet<usize> {
     let mut losing: BTreeSet<usize> = roots.iter().copied().collect();
+    // Parent is a seq. The chosen sibling and the losing sibling can share it.
+    let on_chain: BTreeSet<usize> = chain.iter().copied().collect();
     loop {
         let mut added = false;
         for (index, node) in nodes.iter().enumerate() {
-            if losing.contains(&index) {
+            if losing.contains(&index) || on_chain.contains(&index) {
                 continue;
             }
             let child = nodes.iter().enumerate().any(|(parent, other)| {
@@ -1352,6 +1354,19 @@ mod tests {
             vec!["b".to_string(), "c".to_string(), "in".to_string()]
         );
         assert!(loaded.fork);
+    }
+
+    #[test]
+    fn a_later_commit_after_a_same_seq_fork_shows_the_new_name() {
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
+        plant_list(&store, 3, 1, "delta", &[row("in", "High")], None);
+        plant_list(&store, 3, 1, "delta", &[row("in", "Low")], None);
+        plant_list(&store, 4, 3, "confirm", &[row("in", "High")], Some("fork"));
+        super::commit_mailbox_list(&store, "acct", &[row("in", "New")], &state("s2")).unwrap();
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        let inbox = loaded.rows.iter().find(|row| row.id == "in").unwrap();
+        assert_eq!(inbox.name, "New");
     }
 
     #[test]
