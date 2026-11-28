@@ -166,7 +166,8 @@ fn fields(raw: &[u8]) -> Vec<Field> {
             if let Some(last) = out.last_mut() {
                 last.raw.extend_from_slice(line);
                 last.raw.extend_from_slice(b"\r\n");
-                last.value.extend_from_slice(trim_bytes(line));
+                // A fold is CRLF plus whitespace. Drop the CRLF. Keep the whitespace.
+                last.value.extend_from_slice(line);
             }
             continue;
         }
@@ -353,4 +354,15 @@ fn trim_bytes(bytes: &[u8]) -> &[u8] {
         .rposition(|byte| !byte.is_ascii_whitespace())
         .map_or(start, |at| at + 1);
     &bytes[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_text;
+
+    #[test]
+    fn a_folded_from_keeps_the_space() {
+        let raw = b"From: Ada\r\n Lovelace <ada@example.com>\r\n\r\n";
+        assert_eq!(header_text(raw, b"from"), "Ada Lovelace <ada@example.com>");
+    }
 }
