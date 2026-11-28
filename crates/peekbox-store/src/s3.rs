@@ -135,7 +135,7 @@ impl ReadStore for S3Store {
             .into_iter()
             .map(|meta| ListedManifest {
                 key: meta.key,
-                written_unix: Some(meta.written_unix),
+                written_unix: listed_secs(meta.written_unix),
             })
             .collect())
     }
@@ -231,7 +231,7 @@ impl Bucket for S3Store {
             if !under(&prefix_text, &key) {
                 continue;
             }
-            let written = u64::try_from(meta.last_modified.timestamp()).unwrap_or(0);
+            let written = unix_secs(meta.last_modified.timestamp());
             out.push(Meta {
                 key,
                 written_unix: written,
@@ -323,6 +323,22 @@ impl Bucket for S3Store {
     }
 }
 
+/// Unix seconds for one list stamp.
+///
+/// A negative stamp is not unix 0. `u64::MAX` has age 0, so prune does not select it.
+fn unix_secs(seconds: i64) -> u64 {
+    u64::try_from(seconds).unwrap_or(u64::MAX)
+}
+
+/// Reader age. `u64::MAX` is a negative stamp, so the age stays absent.
+fn listed_secs(written: u64) -> Option<u64> {
+    if written == u64::MAX {
+        None
+    } else {
+        Some(written)
+    }
+}
+
 fn under(prefix: &str, key: &str) -> bool {
     if prefix.is_empty() {
         return true;
@@ -334,10 +350,33 @@ fn under(prefix: &str, key: &str) -> bool {
 /// Optional live check. It does nothing when `PEEKBOX_S3_ENDPOINT` is unset.
 #[cfg(test)]
 mod tests {
-    use super::{S3Config, S3Store};
+    use std::collections::BTreeSet;
+
+    use super::{listed_secs, unix_secs, S3Config, S3Store};
     use crate::commit::MailIn;
     use crate::manifest::JmapState;
+    use crate::prune::{select_prune, PruneRecord};
     use crate::store::{read_mailbox, CommitStore};
+
+    #[test]
+    fn a_negative_stamp_is_not_a_prune_age() {
+        assert_ne!(unix_secs(-1), 0);
+        assert_eq!(listed_secs(unix_secs(-1)), None);
+        assert_eq!(unix_secs(0), 0);
+        assert_eq!(listed_secs(0), Some(0));
+        assert_eq!(listed_secs(15), Some(15));
+        let key = "manifests/acct/box/00000000000000000001-0123456789abcdef.json";
+        let record = PruneRecord {
+            key: key.to_string(),
+            seq: 1,
+            written_unix: unix_secs(-1),
+            jmap_ids: vec!["A".to_string()],
+        };
+        let ids = BTreeSet::from(["A".to_string()]);
+        let now = 1_700_000_000;
+        let selected = select_prune(&[record], 9, &ids, now, 10).unwrap();
+        assert!(selected.is_empty());
+    }
 
     #[test]
     fn s3_round_trip_when_endpoint_is_set() {

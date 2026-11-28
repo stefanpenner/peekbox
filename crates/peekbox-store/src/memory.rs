@@ -29,6 +29,8 @@ struct Inner {
     policy: Policy,
     fail_after: Option<u32>,
     drop_remaining: u32,
+    /// Body left by a lost put. The next get of that key resolves the drop.
+    lost_puts: BTreeMap<String, Bytes>,
     fail_pointer: bool,
     hide_new: bool,
     resolved_drops: u32,
@@ -69,6 +71,7 @@ impl MemoryStore {
                 policy: Policy::standard(),
                 fail_after: None,
                 drop_remaining: 0,
+                lost_puts: BTreeMap::new(),
                 fail_pointer: false,
                 hide_new: false,
                 resolved_drops: 0,
@@ -99,7 +102,10 @@ impl MemoryStore {
         lock_inner(&self.inner).fail_after = Some(successes);
     }
 
-    /// The next put stores the body and counts a resolved dropped response.
+    /// The next put stores the body and returns a lost response.
+    ///
+    /// A later read of that same body counts one resolved drop. A put that does
+    /// not keep the body does not count and does not return success.
     pub fn drop_next_put(&self) {
         lock_inner(&self.inner).drop_remaining = 1;
     }
@@ -150,7 +156,7 @@ impl MemoryStore {
         );
     }
 
-    /// How many dropped put responses were resolved.
+    /// How many lost puts a later read of the same body has resolved.
     #[must_use]
     pub fn resolved_drops(&self) -> u32 {
         lock_inner(&self.inner).resolved_drops
@@ -208,7 +214,7 @@ impl MemoryStore {
                 continue;
             }
             rows.push(ResumeRow {
-                tree: head_tree(&head.key),
+                tree: head_tree(&head.key).to_string(),
                 key: head.key.clone(),
                 seq: head.seq,
                 parent: head.parent,
@@ -327,10 +333,17 @@ impl Bucket for MemoryStore {
     }
 
     fn get(&self, key: &str) -> Result<Option<Bytes>, Error> {
-        Ok(lock_inner(&self.inner)
-            .objects
-            .get(key)
-            .map(|object| object.body.clone()))
+        let mut guard = lock_inner(&self.inner);
+        if let Some(expected) = guard.lost_puts.remove(key) {
+            if guard
+                .objects
+                .get(key)
+                .is_some_and(|object| object.body == expected)
+            {
+                guard.resolved_drops += 1;
+            }
+        }
+        Ok(guard.objects.get(key).map(|object| object.body.clone()))
     }
 
     fn head(&self, key: &str) -> Result<Option<u64>, Error> {
@@ -372,15 +385,16 @@ impl Bucket for MemoryStore {
         );
         if guard.drop_remaining > 0 {
             guard.drop_remaining -= 1;
-            guard.resolved_drops += 1;
-            let stored = guard
+            if guard
                 .objects
                 .get(key)
-                .map(|object| object.body.clone())
-                .unwrap_or_default();
-            if stored.as_ref() != body {
-                return Err(Error::conflict("lost put body"));
+                .is_some_and(|object| object.body.as_ref() == body)
+            {
+                guard
+                    .lost_puts
+                    .insert(key.to_string(), Bytes::copy_from_slice(body));
             }
+            return Err(Error::io("lost put"));
         }
         Ok(())
     }
@@ -441,11 +455,27 @@ fn object_time(store: &MemoryStore, key: &str) -> u64 {
         .map_or(0, |object| object.written_unix)
 }
 
-fn head_tree(key: &str) -> String {
-    if key.split('/').any(|part| part == "mailboxes") {
-        "mailboxes".to_string()
+/// Tree name from the snapshot tail `{tree}/{account}/snapshots/{file}`.
+///
+/// The account id `mailboxes` is not the mailbox-list tree.
+fn head_tree(key: &str) -> &'static str {
+    let Some((head, _file)) = key.rsplit_once('/') else {
+        return "contacts";
+    };
+    let Some((head, snapshots)) = head.rsplit_once('/') else {
+        return "contacts";
+    };
+    if snapshots != "snapshots" {
+        return "contacts";
+    }
+    let Some((head, _account)) = head.rsplit_once('/') else {
+        return "contacts";
+    };
+    let tree = head.rsplit_once('/').map_or(head, |(_, tree)| tree);
+    if tree == "mailboxes" {
+        "mailboxes"
     } else {
-        "contacts".to_string()
+        "contacts"
     }
 }
 
@@ -755,6 +785,142 @@ mod tests {
     }
 
     #[test]
+    fn a_contact_for_account_mailboxes_stays_on_the_contact_tree() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox_list(
+                "mailboxes",
+                &[MailboxRow {
+                    id: "in".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+                &state("s1"),
+            )
+            .unwrap();
+        let _ = store
+            .commit_contacts(
+                "mailboxes",
+                &[ContactIn {
+                    id: "c".to_string(),
+                    vcf: b"BEGIN:VCARD".to_vec(),
+                    json: b"{}".to_vec(),
+                }],
+                &state("s2"),
+            )
+            .unwrap();
+        match store.sync_state("mailboxes").unwrap() {
+            Resume::Fork => panic!("contact tree joined the mailbox list"),
+            Resume::Empty => panic!("expected tokens"),
+            Resume::State(_) => {}
+        }
+    }
+
+    #[test]
+    fn account_contacts_keeps_the_list_on_the_mailbox_tree() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox_list(
+                "contacts",
+                &[MailboxRow {
+                    id: "in".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+                &state("s1"),
+            )
+            .unwrap();
+        let _ = store
+            .commit_contacts(
+                "contacts",
+                &[ContactIn {
+                    id: "c".to_string(),
+                    vcf: b"BEGIN:VCARD".to_vec(),
+                    json: b"{}".to_vec(),
+                }],
+                &state("s2"),
+            )
+            .unwrap();
+        match store.sync_state("contacts").unwrap() {
+            Resume::Fork => panic!("mailbox list joined the contact tree"),
+            Resume::Empty => panic!("expected tokens"),
+            Resume::State(_) => {}
+        }
+    }
+
+    #[test]
+    fn a_prefix_with_manifests_still_reads_the_mailbox() {
+        let store = MemoryStore::new("root/manifests/extra");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "A");
+    }
+
+    #[test]
+    fn prune_deletes_an_old_manifest_for_account_blobs() {
+        let store = MemoryStore::new("");
+        store
+            .set_policy(Policy {
+                compact_every_commits: 100,
+                compact_every_secs: 1,
+                prune_interval_secs: u64::MAX / 4,
+                retention_secs: 10,
+                max_pin_secs: 1,
+            })
+            .unwrap();
+        store.set_now(0);
+        let _ = store
+            .commit_mailbox("blobs", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        store.set_now(11);
+        let ack = store
+            .commit_mailbox(
+                "blobs",
+                "box",
+                &[mail("A", b"hello"), mail("B", b"world")],
+                &state("s2"),
+            )
+            .unwrap();
+        assert_eq!(ack.kind, Kind::Snapshot);
+        let deleted = store.deleted_keys();
+        assert!(!deleted.is_empty());
+        assert!(deleted.iter().all(|key| may_prune(key)));
+        assert!(deleted.iter().any(|key| key.contains("/blobs/")));
+        let hash = key::sha256_hex(b"hello");
+        assert!(store.get_blob(&hash).unwrap().is_some());
+        let blob = key::blob_key("", &hash);
+        assert!(Bucket::delete_manifest(&store, &blob).is_err());
+    }
+
+    #[test]
+    fn a_lost_put_succeeds_only_after_the_same_body_is_read() {
+        let store = MemoryStore::new("");
+        store.drop_next_put();
+        let err = Bucket::put(&store, "k", b"hello", false).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert_eq!(store.resolved_drops(), 0);
+        assert_eq!(store.get("k").unwrap().unwrap().as_ref(), b"hello");
+        assert_eq!(store.resolved_drops(), 1);
+
+        store.drop_next_put();
+        crate::commit::put_new(&store, "m", b"body").unwrap();
+        assert_eq!(store.get("m").unwrap().unwrap().as_ref(), b"body");
+        assert_eq!(store.resolved_drops(), 2);
+
+        store.fail_after(0);
+        let err = crate::commit::put_new(&store, "gone", b"x").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert!(store.get("gone").unwrap().is_none());
+        assert_eq!(store.resolved_drops(), 2);
+    }
+
+    #[test]
     fn faults_cover_fail_drop_hide_and_reorder() {
         let store = MemoryStore::new("");
         store.fail_after(0);
@@ -762,9 +928,11 @@ mod tests {
         assert!(store.object_keys().is_empty());
 
         store.drop_next_put();
-        let hash = store.put_blob(b"hello").unwrap();
-        assert_eq!(store.resolved_drops(), 1);
+        let err = store.put_blob(b"hello").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        let hash = key::sha256_hex(b"hello");
         assert_eq!(store.get_blob(&hash).unwrap().unwrap(), b"hello");
+        assert_eq!(store.resolved_drops(), 0);
 
         store.hide_puts(true);
         let hidden = store.put_blob(b"world").unwrap();
