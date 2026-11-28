@@ -112,7 +112,7 @@ pub fn commit_mailbox_list(
     state.check()?;
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::mailbox_list_prefix(&prefix, account))?;
-    let docs = load_lists(bucket, &listed)?;
+    let docs = load_lists(bucket, account, &listed)?;
     let current = project_lists(&docs);
     let rows = merge_rows(&current.rows, incoming)?;
     let due = compact_due_docs(&docs, bucket.now(), &bucket.policy());
@@ -162,7 +162,7 @@ pub fn commit_mailbox_list(
 pub fn load_mailbox_list(bucket: &impl Bucket, account: &str) -> Result<MailboxList, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::mailbox_list_prefix(&prefix, account))?;
-    let docs = load_lists(bucket, &listed)?;
+    let docs = load_lists(bucket, account, &listed)?;
     Ok(project_lists(&docs))
 }
 
@@ -245,7 +245,7 @@ pub fn resume_heads(
             continue;
         };
         if let Ok(doc) = parse_list(&body) {
-            if !body_matches_key(&meta.key, &body, doc.seq) {
+            if !body_matches_key(&meta.key, &body, doc.seq, account, &doc.account) {
                 continue;
             }
             heads.push(DocHead {
@@ -264,7 +264,7 @@ pub fn resume_heads(
             continue;
         };
         if let Ok(doc) = parse_contact(&body) {
-            if !body_matches_key(&meta.key, &body, doc.seq) {
+            if !body_matches_key(&meta.key, &body, doc.seq, account, &doc.account) {
                 continue;
             }
             let complete = contact_complete(bucket, prefix, account, &doc)?;
@@ -321,7 +321,11 @@ struct StoredList {
     written_unix: u64,
 }
 
-fn load_lists(bucket: &impl Bucket, listed: &[Meta]) -> Result<Vec<StoredList>, Error> {
+fn load_lists(
+    bucket: &impl Bucket,
+    account: &str,
+    listed: &[Meta],
+) -> Result<Vec<StoredList>, Error> {
     let mut docs = Vec::new();
     for meta in listed {
         let Some(body) = bucket.get(&meta.key)? else {
@@ -330,7 +334,7 @@ fn load_lists(bucket: &impl Bucket, listed: &[Meta]) -> Result<Vec<StoredList>, 
         let Ok(doc) = parse_list(&body) else {
             continue;
         };
-        if !body_matches_key(&meta.key, &body, doc.seq) {
+        if !body_matches_key(&meta.key, &body, doc.seq, account, &doc.account) {
             continue;
         }
         docs.push(StoredList {
@@ -449,7 +453,7 @@ fn load_contacts(
         if !contact_complete(bucket, prefix, account, &doc)? {
             continue;
         }
-        if !body_matches_key(&meta.key, &body, doc.seq) {
+        if !body_matches_key(&meta.key, &body, doc.seq, account, &doc.account) {
             continue;
         }
         docs.push(StoredContact {
@@ -1002,9 +1006,10 @@ fn file_of(key: &str) -> Option<SeqFile<'_>> {
     key.rsplit('/').next().and_then(key::parse_seq_file)
 }
 
-fn body_matches_key(key: &str, body: &[u8], seq: u64) -> bool {
-    file_of(key)
-        .is_some_and(|file| file.seq == seq && key::sha256_hex(body).starts_with(file.hash16))
+fn body_matches_key(key: &str, body: &[u8], seq: u64, account: &str, doc_account: &str) -> bool {
+    doc_account == account
+        && file_of(key)
+            .is_some_and(|file| file.seq == seq && key::sha256_hex(body).starts_with(file.hash16))
 }
 
 fn json_state<'de, D>(deserializer: D) -> Result<Option<RawState>, D::Error>
@@ -1467,6 +1472,58 @@ mod tests {
             .collect();
         ids.sort_unstable();
         assert_eq!(ids, vec!["c", "d"]);
+    }
+
+    fn evil_list(seq: u64, parent: u64) -> Vec<u8> {
+        let body = br#"{"account":"evil","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"evil","Mailbox":"m1"},"kind":"confirm","parent":0,"rows":[{"id":"in","name":"Pwned","role":"inbox"}],"seq":0,"uidvalidity":1,"v":1}"#;
+        let mut value: Value = serde_json::from_slice(body).unwrap();
+        value["parent"] = Value::from(parent);
+        value["seq"] = Value::from(seq);
+        let body = serde_json::to_vec(&value).unwrap();
+        parse_list(&body).unwrap();
+        body
+    }
+
+    fn evil_contact(seq: u64, parent: u64) -> Vec<u8> {
+        let body = br#"{"account":"evil","entries":[],"jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"evil","Mailbox":"m1"},"kind":"confirm","parent":0,"seq":0,"v":1}"#;
+        let mut value: Value = serde_json::from_slice(body).unwrap();
+        value["parent"] = Value::from(parent);
+        value["seq"] = Value::from(seq);
+        let body = serde_json::to_vec(&value).unwrap();
+        parse_contact(&body).unwrap();
+        body
+    }
+
+    #[test]
+    fn a_list_confirm_under_good_with_body_account_evil_is_not_a_token() {
+        let store = MemoryStore::new("");
+        let ack = super::commit_mailbox_list(&store, "good", &[row("in", "Inbox")], &state("s1"))
+            .unwrap();
+        let seq = ack.confirm_seq + 1;
+        let body = evil_list(seq, ack.confirm_seq);
+        let key = key::mailbox_snapshot_key("", "good", seq, &hash16(&body));
+        store.plant(&key, &body);
+        let loaded = load_mailbox_list(&store, "good").unwrap();
+        assert!(!loaded.fork);
+        assert_eq!(loaded.rows[0].name, "Inbox");
+        match store.sync_state("good").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected the good token, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_contact_confirm_under_good_with_body_account_evil_is_not_a_token() {
+        let store = MemoryStore::new("");
+        let ack = super::commit_contacts(&store, "good", &[], &state("s1")).unwrap();
+        let seq = ack.confirm_seq + 1;
+        let body = evil_contact(seq, ack.confirm_seq);
+        let key = key::contact_snapshot_key("", "good", seq, &hash16(&body));
+        store.plant(&key, &body);
+        match store.sync_state("good").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected the good token, got {other:?}"),
+        }
     }
 
     #[test]
