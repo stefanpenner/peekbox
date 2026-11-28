@@ -506,6 +506,7 @@ fn mail_rows(store: &MemoryStore, account: &str) -> Result<Vec<ResumeRow>, Error
         };
         if parsed.account != key::path_id(account)
             || manifest.account != account
+            || parsed.mailbox != key::path_id(&manifest.mailbox)
             || parsed.seq != manifest.seq
             || !key::sha256_hex(&body).starts_with(parsed.hash16)
         {
@@ -660,6 +661,35 @@ mod tests {
         store.plant(&planted, &body);
         let view = read_mailbox(&store, "good", "box", None).unwrap();
         assert!(!view.fork);
+        match store.sync_state("good").unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
+            other => panic!("expected the good token, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_confirm_under_other_with_body_mailbox_box_is_not_a_token() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let ack = store
+            .commit_mailbox("good", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let original = store.get(&ack.confirm_key).unwrap().unwrap();
+        let mut confirm = Manifest::parse(&original).unwrap();
+        confirm.mailbox = "box".to_string();
+        confirm.seq = ack.confirm_seq + 1;
+        confirm.parent = ack.confirm_seq;
+        confirm.jmap_state = Some(state("evil"));
+        let body = confirm.canonical().unwrap();
+        let planted = key::manifest_key("", "good", "other", confirm.seq, &key::hash16(&body));
+        assert!(planted.starts_with("manifests/good/other/"));
+        store.plant(&planted, &body);
+        let view = read_mailbox(&store, "good", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert!(!view.fork);
+        let other = read_mailbox(&store, "good", "other", None).unwrap();
+        assert_eq!(other.entries.len(), 0);
+        assert!(!other.fork);
         match store.sync_state("good").unwrap() {
             Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
             other => panic!("expected the good token, got {other:?}"),
