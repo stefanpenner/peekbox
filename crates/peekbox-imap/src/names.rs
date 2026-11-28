@@ -1,7 +1,7 @@
 //! Mailbox wire names.
 
 use imap_codec::imap_types::mailbox::{ListMailbox, Mailbox};
-use peekbox_store::{MailboxRole, ReadStore};
+use peekbox_store::{Error, MailboxRole, ReadStore};
 
 pub(crate) struct BoxName {
     pub account: String,
@@ -13,11 +13,11 @@ pub(crate) struct BoxName {
 pub(crate) fn list_boxes<S: ReadStore + ?Sized>(
     store: &S,
     accounts: &[String],
-) -> Result<Vec<BoxName>, ()> {
+) -> Result<Vec<BoxName>, Error> {
     let multi = accounts.len() > 1;
     let mut boxes = Vec::new();
     for account in accounts {
-        let list = store.load_mailbox_list(account).map_err(|_| ())?;
+        let list = store.load_mailbox_list(account)?;
         for row in list.rows {
             let inbox = row.role == Some(MailboxRole::Inbox);
             let leaf = if inbox { "INBOX".to_string() } else { row.name };

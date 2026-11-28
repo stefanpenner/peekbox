@@ -114,8 +114,9 @@ impl<S: ReadStore> Session<S> {
     fn select(&mut self, tag: &Tag<'_>, mailbox: &Mailbox<'_>) -> Vec<u8> {
         self.clear_selected();
         let asked = names::mailbox_text(mailbox);
-        let Ok(boxes) = names::list_boxes(&self.store, &self.accounts) else {
-            return wire::no(tag, None, "store");
+        let boxes = match names::list_boxes(&self.store, &self.accounts) {
+            Ok(boxes) => boxes,
+            Err(err) => return no_store(tag, &err),
         };
         let Some(hit) = names::find(&boxes, &asked) else {
             return wire::no(tag, None, "no mailbox");
@@ -214,8 +215,9 @@ impl<S: ReadStore> Session<S> {
         if wild.is_empty() {
             return finish(tag, hierarchy_root(lsub), "list");
         }
-        let Ok(boxes) = names::list_boxes(&self.store, &self.accounts) else {
-            return wire::no(tag, None, "store");
+        let boxes = match names::list_boxes(&self.store, &self.accounts) {
+            Ok(boxes) => boxes,
+            Err(err) => return no_store(tag, &err),
         };
         // A long wildcard is rejected so the match stays bounded.
         if wild.len() > MAX_WILD {
@@ -237,8 +239,9 @@ impl<S: ReadStore> Session<S> {
         mailbox: &Mailbox<'_>,
         item_names: &[StatusDataItemName],
     ) -> Vec<u8> {
-        let Ok(boxes) = names::list_boxes(&self.store, &self.accounts) else {
-            return wire::no(tag, None, "store");
+        let boxes = match names::list_boxes(&self.store, &self.accounts) {
+            Ok(boxes) => boxes,
+            Err(err) => return no_store(tag, &err),
         };
         let Some(hit) = names::find(&boxes, &names::mailbox_text(mailbox)) else {
             return wire::no(tag, None, "no mailbox");
@@ -658,11 +661,22 @@ mod tests {
 
     struct KindStore {
         err: Error,
+        fail_mailbox_list: bool,
     }
 
     impl KindStore {
         fn new(err: Error) -> Self {
-            Self { err }
+            Self {
+                err,
+                fail_mailbox_list: false,
+            }
+        }
+
+        fn mailbox_list_fails(err: Error) -> Self {
+            Self {
+                err,
+                fail_mailbox_list: true,
+            }
         }
     }
 
@@ -684,6 +698,9 @@ mod tests {
         }
 
         fn load_mailbox_list(&self, _account: &str) -> Result<MailboxList, Error> {
+            if self.fail_mailbox_list {
+                return Err(self.err.clone());
+            }
             Ok(MailboxList {
                 seq: 1,
                 fork: false,
@@ -782,6 +799,22 @@ mod tests {
 
     fn accounts() -> Vec<String> {
         vec!["acct".to_string()]
+    }
+
+    #[test]
+    fn list_keeps_the_store_kind_until_the_reply() {
+        let _ = take_kind();
+        let reply = push(
+            &mut Session::authenticated(
+                KindStore::mailbox_list_fails(Error::io("down")),
+                accounts(),
+            ),
+            "A1 LIST \"\" *\r\n",
+        );
+        assert!(reply.contains("A1 NO"), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("down"), "{reply}");
+        assert_eq!(take_kind(), Some(ErrorKind::Io));
     }
 
     #[test]
