@@ -308,6 +308,20 @@ fn put_pointer(
     bucket.put(&key, &body, true)
 }
 
+pub(crate) fn head_then_put(
+    bucket: &impl Bucket,
+    key: &str,
+    body: &[u8],
+    size: u64,
+    conflict: &'static str,
+) -> Result<(), Error> {
+    match bucket.head(key)? {
+        Some(found) if found != size => Err(Error::conflict(conflict)),
+        Some(_) => Ok(()),
+        None => bucket.put(key, body, false),
+    }
+}
+
 fn stage_blobs(
     bucket: &impl Bucket,
     prefix: &str,
@@ -318,11 +332,7 @@ fn stage_blobs(
         let hash = key::sha256_hex(&mail.body);
         let size = u64::try_from(mail.body.len()).map_err(|_| Error::invalid("blob size"))?;
         let object_key = key::blob_key(prefix, &hash);
-        match bucket.head(&object_key)? {
-            Some(found) if found != size => return Err(Error::conflict("blob size differs")),
-            Some(_) => {}
-            None => bucket.put(&object_key, &mail.body, false)?,
-        }
+        head_then_put(bucket, &object_key, &mail.body, size, "blob size differs")?;
         changes.push(Incoming {
             jmap_id: mail.jmap_id.clone(),
             blob: hash,
@@ -391,16 +401,17 @@ fn classify(
         let Some(body) = bucket.get(&meta.key)? else {
             continue;
         };
+        let manifest = Manifest::parse(&body).ok();
         raws.push(RawManifest {
             key: meta.key.clone(),
             body: body.to_vec(),
         });
-        if let Ok(manifest) = Manifest::parse(&body) {
-            parsed.push((meta.clone(), body.to_vec(), manifest));
+        if let Some(manifest) = manifest {
+            parsed.push((raws.len() - 1, meta.clone(), manifest));
         }
     }
     let mut sizes = BTreeMap::new();
-    for (_meta, _body, manifest) in &parsed {
+    for (_index, _meta, manifest) in &parsed {
         for entry in &manifest.entries {
             if sizes.contains_key(&entry.blob) {
                 continue;
@@ -412,10 +423,17 @@ fn classify(
     }
     let complete: Vec<(Meta, Manifest)> = parsed
         .into_iter()
-        .filter(|(meta, body, manifest)| {
-            reader_keeps(account, mailbox_name, &meta.key, body, manifest, &sizes)
+        .filter(|(index, meta, manifest)| {
+            reader_keeps(
+                account,
+                mailbox_name,
+                &meta.key,
+                &raws[*index].body,
+                manifest,
+                &sizes,
+            )
         })
-        .map(|(meta, _body, manifest)| (meta, manifest))
+        .map(|(_index, meta, manifest)| (meta, manifest))
         .collect();
     let gens = complete
         .iter()

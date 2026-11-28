@@ -10,6 +10,7 @@ use crate::commit::{self, CommitAck, Gen};
 use crate::error::Error;
 use crate::key::{self, SeqFile};
 use crate::manifest::{valid_jmap_id, JmapState, Kind};
+use crate::view::{self, Link};
 
 /// Mailbox role. Only inbox has a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,13 +289,8 @@ fn store_contact_blob(
 ) -> Result<String, Error> {
     let hash = key::sha256_hex(bytes);
     let object_key = key::contact_blob_key(prefix, account, &hash);
-    match bucket.head(&object_key)? {
-        Some(size) if size != bytes.len() as u64 => {
-            return Err(Error::conflict("contact blob size"))
-        }
-        Some(_) => {}
-        None => bucket.put(&object_key, bytes, false)?,
-    }
+    let size = u64::try_from(bytes.len()).map_err(|_| Error::invalid("blob size"))?;
+    commit::head_then_put(bucket, &object_key, bytes, size, "contact blob size")?;
     Ok(hash)
 }
 
@@ -542,45 +538,29 @@ fn project<'a, T: Clone + 'a>(
 }
 
 fn walk_chain<T>(nodes: &[Node<'_, T>]) -> Walk {
-    let mut fork = false;
-    let mut chain = Vec::new();
-    let mut losing_roots = Vec::new();
-    let mut current_seq = 0;
-    let mut current = None;
-    if let Some(start) = newest_snapshot(nodes) {
-        chain.push(start);
-        current_seq = nodes[start].seq;
-        current = Some(start);
-    }
-    loop {
-        let mut kids: Vec<usize> = nodes
-            .iter()
-            .enumerate()
-            .filter(|(index, node)| {
-                node.confirmed
-                    && node.parent == current_seq
-                    && Some(*index) != current
-                    && !chain.contains(index)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        kids.sort_by(|left, right| nodes[*left].key.cmp(nodes[*right].key));
-        if kids.len() > 1 {
-            fork = true;
-            losing_roots.extend(kids.iter().skip(1).copied());
-        }
-        let Some(next) = kids.first().copied() else {
-            break;
-        };
-        chain.push(next);
-        current_seq = nodes[next].seq;
-        current = Some(next);
-    }
+    let confirmed: Vec<Link<'_>> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.confirmed)
+        .map(|(id, node)| Link {
+            id,
+            key: node.key,
+            seq: node.seq,
+            parent: node.parent,
+        })
+        .collect();
+    let start = newest_snapshot(nodes).map(|id| Link {
+        id,
+        key: nodes[id].key,
+        seq: nodes[id].seq,
+        parent: nodes[id].parent,
+    });
+    let scanned = view::walk(start, &confirmed);
     Walk {
-        tip_seq: if chain.is_empty() { 0 } else { current_seq },
-        chain,
-        losing_roots,
-        fork,
+        tip_seq: scanned.tip_seq,
+        chain: scanned.chain,
+        losing_roots: scanned.losing,
+        fork: scanned.fork,
     }
 }
 
@@ -795,18 +775,22 @@ fn put_contact(bucket: &impl Bucket, prefix: &str, doc: &ContactDoc) -> Result<S
     Ok(key)
 }
 
+fn check_kind_state(kind: Kind, state: Option<&JmapState>) -> Result<(), Error> {
+    match kind {
+        Kind::Delta if state.is_some() => Err(Error::invalid("delta state")),
+        Kind::Snapshot | Kind::Confirm => match state {
+            Some(state) => state.check(),
+            None => Err(Error::invalid("missing state")),
+        },
+        Kind::Delta => Ok(()),
+    }
+}
+
 fn check_list(doc: &ListDoc) -> Result<(), Error> {
     if doc.uidvalidity != 1 || doc.seq < 1 || doc.parent >= doc.seq {
         return Err(Error::invalid("mailbox list header"));
     }
-    match doc.kind {
-        Kind::Delta if doc.jmap_state.is_some() => return Err(Error::invalid("delta state")),
-        Kind::Snapshot | Kind::Confirm => match &doc.jmap_state {
-            Some(state) => state.check()?,
-            None => return Err(Error::invalid("missing state")),
-        },
-        Kind::Delta => {}
-    }
+    check_kind_state(doc.kind, doc.jmap_state.as_ref())?;
     let mut prev = String::new();
     let mut inbox = 0;
     for (index, row) in doc.rows.iter().enumerate() {
@@ -829,14 +813,7 @@ fn check_contact(doc: &ContactDoc) -> Result<(), Error> {
     if doc.seq < 1 || doc.parent >= doc.seq {
         return Err(Error::invalid("contact header"));
     }
-    match doc.kind {
-        Kind::Delta if doc.jmap_state.is_some() => return Err(Error::invalid("delta state")),
-        Kind::Snapshot | Kind::Confirm => match &doc.jmap_state {
-            Some(state) => state.check()?,
-            None => return Err(Error::invalid("missing state")),
-        },
-        Kind::Delta => {}
-    }
+    check_kind_state(doc.kind, doc.jmap_state.as_ref())?;
     let mut prev = String::new();
     for (index, row) in doc.rows.iter().enumerate() {
         if !valid_jmap_id(&row.id)

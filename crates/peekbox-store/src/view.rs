@@ -79,21 +79,43 @@ pub(crate) fn read_chain(
     blob_sizes: &BTreeMap<String, u64>,
 ) -> Result<ChainRead, Error> {
     let loaded = load(account, mailbox, raws, blob_sizes);
-    let start = newest_snapshot(&loaded);
-    let confirmed: Vec<Loaded> = loaded
+    let links: Vec<Link<'_>> = loaded
         .iter()
-        .filter(|item| item.confirmed)
-        .cloned()
+        .enumerate()
+        .filter(|(_, item)| item.confirmed)
+        .map(|(id, item)| Link {
+            id,
+            key: item.key.as_str(),
+            seq: item.manifest.seq,
+            parent: item.manifest.parent,
+        })
         .collect();
-    let (tip, chain, walk_fork) = walk(start, &confirmed);
-    let fork = walk_fork
-        || shared_parent(&confirmed)
+    let start = newest_snapshot(&loaded).map(|id| Link {
+        id,
+        key: loaded[id].key.as_str(),
+        seq: loaded[id].manifest.seq,
+        parent: loaded[id].manifest.parent,
+    });
+    let scanned = walk(start, &links);
+    let chain: Vec<String> = scanned
+        .chain
+        .iter()
+        .map(|id| loaded[*id].key.clone())
+        .collect();
+    let fork = scanned.fork
+        || shared_parent(&loaded)
         || shared_confirm(&loaded)
-        || off_chain(&confirmed, &chain)
+        || off_chain(&loaded, &chain)
         || snapshot_omits_older(&loaded);
     let entries = assign_uids(&loaded)?;
-    let seq = tip.as_ref().map_or(0, |item| item.manifest.seq);
-    let uidnext = view_uidnext(tip.as_ref(), &entries)?;
+    let tip_id = scanned
+        .chain
+        .last()
+        .copied()
+        .filter(|id| !loaded[*id].key.is_empty());
+    let seq = tip_id.map_or(0, |id| loaded[id].manifest.seq);
+    let uidnext = view_uidnext(tip_id.map(|id| &loaded[id]), &entries)?;
+    let tip = tip_id.map(|id| loaded[id].manifest.clone());
     Ok(ChainRead {
         view: VisibleView {
             seq,
@@ -102,7 +124,7 @@ pub(crate) fn read_chain(
             entries,
             fork,
         },
-        tip: tip.map(|item| item.manifest),
+        tip,
     })
 }
 
@@ -183,85 +205,90 @@ fn accept(
     })
 }
 
-fn newest_snapshot(loaded: &[Loaded]) -> Option<Loaded> {
+/// One object the snapshot walk can follow.
+#[derive(Clone, Copy)]
+pub(crate) struct Link<'a> {
+    /// Index in the caller's node list.
+    pub id: usize,
+    /// Object key.
+    pub key: &'a str,
+    /// Sequence.
+    pub seq: u64,
+    /// Parent sequence.
+    pub parent: u64,
+}
+
+/// The chain, the sibling ids that lost the key sort, and the branch flag.
+pub(crate) struct ChainWalk {
+    /// Tip sequence. Zero when the chain is empty.
+    pub tip_seq: u64,
+    /// Chosen ids. The newest snapshot is first.
+    pub chain: Vec<usize>,
+    /// Confirmed siblings the walk did not follow.
+    pub losing: Vec<usize>,
+    /// True when two confirmed children share a parent.
+    pub fork: bool,
+}
+
+/// Walk confirmed children from `start`. No start uses parent 0.
+pub(crate) fn walk(start: Option<Link<'_>>, confirmed: &[Link<'_>]) -> ChainWalk {
+    let mut fork = false;
+    let mut chain = Vec::new();
+    let mut losing = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current_key = "";
+    let mut current_seq = 0;
+    if let Some(start) = start {
+        seen.insert(start.key);
+        chain.push(start.id);
+        current_key = start.key;
+        current_seq = start.seq;
+    }
+    loop {
+        let mut kids: Vec<&Link<'_>> = confirmed
+            .iter()
+            .filter(|item| item.parent == current_seq && item.key != current_key)
+            .collect();
+        kids.sort_by(|left, right| left.key.cmp(right.key));
+        if kids.len() > 1 {
+            fork = true;
+            losing.extend(kids.iter().skip(1).map(|kid| kid.id));
+        }
+        let Some(next) = kids.first().copied() else {
+            break;
+        };
+        if !seen.insert(next.key) {
+            fork = true;
+            break;
+        }
+        if next.parent != current_seq {
+            fork = true;
+        }
+        chain.push(next.id);
+        current_key = next.key;
+        current_seq = next.seq;
+    }
+    ChainWalk {
+        tip_seq: if chain.is_empty() { 0 } else { current_seq },
+        chain,
+        losing,
+        fork,
+    }
+}
+
+fn newest_snapshot(loaded: &[Loaded]) -> Option<usize> {
     loaded
         .iter()
-        .filter(|item| item.confirmed && item.manifest.kind == Kind::Snapshot)
-        .min_by(|left, right| {
+        .enumerate()
+        .filter(|(_, item)| item.confirmed && item.manifest.kind == Kind::Snapshot)
+        .min_by(|(_, left), (_, right)| {
             right
                 .manifest
                 .seq
                 .cmp(&left.manifest.seq)
                 .then_with(|| left.key.cmp(&right.key))
         })
-        .cloned()
-}
-
-fn walk(start: Option<Loaded>, confirmed: &[Loaded]) -> (Option<Loaded>, Vec<String>, bool) {
-    let mut fork = false;
-    let mut chain = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut current = if let Some(start) = start {
-        seen.insert(start.key.clone());
-        chain.push(start.key.clone());
-        start
-    } else {
-        Loaded {
-            key: String::new(),
-            manifest: empty_cursor(),
-            confirmed: false,
-        }
-    };
-    loop {
-        let (next, branched) = children_of(&current, confirmed);
-        if branched {
-            fork = true;
-        }
-        let Some(next) = next else {
-            break;
-        };
-        if !seen.insert(next.key.clone()) {
-            fork = true;
-            break;
-        }
-        if next.manifest.parent != current.manifest.seq {
-            fork = true;
-        }
-        chain.push(next.key.clone());
-        current = next;
-    }
-    let tip = if current.key.is_empty() {
-        None
-    } else {
-        Some(current)
-    };
-    (tip, chain, fork)
-}
-
-fn children_of(current: &Loaded, confirmed: &[Loaded]) -> (Option<Loaded>, bool) {
-    let mut kids: Vec<Loaded> = confirmed
-        .iter()
-        .filter(|item| item.manifest.parent == current.manifest.seq && item.key != current.key)
-        .cloned()
-        .collect();
-    kids.sort_by(|left, right| left.key.cmp(&right.key));
-    let branched = kids.len() > 1;
-    (kids.into_iter().next(), branched)
-}
-
-fn empty_cursor() -> Manifest {
-    Manifest {
-        v: 1,
-        seq: 0,
-        parent: 0,
-        kind: Kind::Snapshot,
-        account: String::new(),
-        mailbox: String::new(),
-        uidvalidity: 1,
-        uidnext: 1,
-        jmap_state: None,
-        entries: Vec::new(),
-    }
+        .map(|(index, _)| index)
 }
 
 fn snapshot_omits_older(loaded: &[Loaded]) -> bool {
@@ -280,9 +307,12 @@ fn snapshot_omits_older(loaded: &[Loaded]) -> bool {
     })
 }
 
-fn shared_parent(confirmed: &[Loaded]) -> bool {
+fn shared_parent(loaded: &[Loaded]) -> bool {
     let mut seen = BTreeSet::new();
-    for item in confirmed {
+    for item in loaded {
+        if !item.confirmed {
+            continue;
+        }
         if !seen.insert(item.manifest.parent) {
             return true;
         }
@@ -321,19 +351,19 @@ fn shared_fork_ids(loaded: &[Loaded]) -> BTreeSet<String> {
         .collect()
 }
 
-fn ancestor_keys(confirmed: &[Loaded]) -> BTreeSet<&str> {
-    let Some(start) = newest_snapshot(confirmed) else {
+fn ancestor_keys(loaded: &[Loaded]) -> BTreeSet<&str> {
+    let Some(start) = newest_snapshot(loaded) else {
         return BTreeSet::new();
     };
     let mut keys = BTreeSet::new();
-    let mut pending = vec![start.manifest.parent];
+    let mut pending = vec![loaded[start].manifest.parent];
     let mut seen = BTreeSet::new();
     while let Some(parent) = pending.pop() {
         if !seen.insert(parent) {
             continue;
         }
-        for item in confirmed {
-            if item.manifest.seq != parent {
+        for item in loaded {
+            if !item.confirmed || item.manifest.seq != parent {
                 continue;
             }
             if keys.insert(item.key.as_str()) {
@@ -344,20 +374,23 @@ fn ancestor_keys(confirmed: &[Loaded]) -> BTreeSet<&str> {
     keys
 }
 
-fn off_chain(confirmed: &[Loaded], chain: &[String]) -> bool {
-    let ancestors = ancestor_keys(confirmed);
-    confirmed.iter().any(|item| {
-        !ancestors.contains(item.key.as_str()) && !chain.iter().any(|key| key == &item.key)
+fn off_chain(loaded: &[Loaded], chain: &[String]) -> bool {
+    let ancestors = ancestor_keys(loaded);
+    loaded.iter().any(|item| {
+        item.confirmed
+            && !ancestors.contains(item.key.as_str())
+            && !chain.iter().any(|key| key == &item.key)
     })
 }
 
 fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
     let shared = shared_fork_ids(loaded);
-    let mut ordered = loaded.to_vec();
-    ordered.sort_by(|left, right| left.key.cmp(&right.key));
+    let mut order: Vec<usize> = (0..loaded.len()).collect();
+    order.sort_by(|&left, &right| loaded[left].key.cmp(&loaded[right].key));
     let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
     let mut used = BTreeSet::new();
-    for item in &ordered {
+    for index in order {
+        let item = &loaded[index];
         for entry in &item.manifest.entries {
             match fields.get_mut(&entry.jmap_id) {
                 None => {

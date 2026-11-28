@@ -64,9 +64,16 @@ pub fn merge(prev: &Manifest, incoming: &[Incoming]) -> Result<Manifest, Error> 
     }
     entries.sort_by_key(|entry| entry.uid);
     Ok(Manifest {
+        v: prev.v,
+        seq: prev.seq,
+        parent: prev.parent,
+        kind: prev.kind,
+        account: prev.account.clone(),
+        mailbox: prev.mailbox.clone(),
+        uidvalidity: prev.uidvalidity,
         uidnext,
+        jmap_state: prev.jmap_state.clone(),
         entries,
-        ..prev.clone()
     })
 }
 
