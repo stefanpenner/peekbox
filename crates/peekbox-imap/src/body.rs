@@ -94,23 +94,27 @@ pub(crate) fn owned_section(raw: &[u8], section: Option<&Section<'_>>) -> Vec<u8
     }
 }
 
-pub(crate) fn envelope(raw: &[u8]) -> Envelope<'static> {
+/// A present header value is not an `NString`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PresentField;
+
+pub(crate) fn envelope(raw: &[u8]) -> Result<Envelope<'static>, PresentField> {
     let parsed = fields(raw);
-    let from = addresses(&field_text(&parsed, b"from"));
-    let sender = or_from(&addresses(&field_text(&parsed, b"sender")), &from);
-    let reply_to = or_from(&addresses(&field_text(&parsed, b"reply-to")), &from);
-    Envelope {
-        date: optional_nstring(&field_text(&parsed, b"date")),
-        subject: optional_nstring(&field_text(&parsed, b"subject")),
+    let from = addresses(&field_text(&parsed, b"from"))?;
+    let sender = or_from(&addresses(&field_text(&parsed, b"sender"))?, &from);
+    let reply_to = or_from(&addresses(&field_text(&parsed, b"reply-to"))?, &from);
+    Ok(Envelope {
+        date: optional_nstring(&field_text(&parsed, b"date"))?,
+        subject: optional_nstring(&field_text(&parsed, b"subject"))?,
         from,
         sender,
         reply_to,
-        to: addresses(&field_text(&parsed, b"to")),
-        cc: addresses(&field_text(&parsed, b"cc")),
-        bcc: addresses(&field_text(&parsed, b"bcc")),
-        in_reply_to: optional_nstring(&field_text(&parsed, b"in-reply-to")),
-        message_id: optional_nstring(&field_text(&parsed, b"message-id")),
-    }
+        to: addresses(&field_text(&parsed, b"to"))?,
+        cc: addresses(&field_text(&parsed, b"cc"))?,
+        bcc: addresses(&field_text(&parsed, b"bcc"))?,
+        in_reply_to: optional_nstring(&field_text(&parsed, b"in-reply-to"))?,
+        message_id: optional_nstring(&field_text(&parsed, b"message-id"))?,
+    })
 }
 
 pub(crate) fn structure(raw: &[u8]) -> Option<BodyStructure<'static>> {
@@ -250,14 +254,17 @@ fn part_one(part: &Part) -> bool {
     nums.len() == 1 && nums[0].get() == 1
 }
 
-fn addresses(value: &str) -> Vec<Address<'static>> {
+fn addresses(value: &str) -> Result<Vec<Address<'static>>, PresentField> {
     if value.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    split_addresses(value)
-        .into_iter()
-        .filter_map(one_address)
-        .collect()
+    let mut out = Vec::new();
+    for part in split_addresses(value) {
+        if let Some(address) = one_address(part)? {
+            out.push(address);
+        }
+    }
+    Ok(out)
 }
 
 fn or_from(value: &[Address<'static>], from: &[Address<'static>]) -> Vec<Address<'static>> {
@@ -287,22 +294,28 @@ fn split_addresses(value: &str) -> Vec<&str> {
     parts
 }
 
-fn one_address(text: &str) -> Option<Address<'static>> {
+fn one_address(text: &str) -> Result<Option<Address<'static>>, PresentField> {
     let text = text.trim();
     if text.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let (name, spec) = angle_name(text)?;
+    let Some((name, spec)) = angle_name(text) else {
+        return Ok(None);
+    };
     let (mailbox, host) = match spec.rfind('@') {
         Some(at) => (&spec[..at], Some(&spec[at + 1..])),
         None => (spec, None),
     };
-    Some(Address {
-        name: optional_nstring(name),
+    let host = match host {
+        Some(host) => optional_nstring(host)?,
+        None => NString::NIL,
+    };
+    Ok(Some(Address {
+        name: optional_nstring(name)?,
         adl: NString::NIL,
-        mailbox: optional_nstring(mailbox),
-        host: host.map_or(NString::NIL, optional_nstring),
-    })
+        mailbox: optional_nstring(mailbox)?,
+        host,
+    }))
 }
 
 fn angle_name(text: &str) -> Option<(&str, &str)> {
@@ -314,12 +327,12 @@ fn angle_name(text: &str) -> Option<(&str, &str)> {
     Some((name, text[start + 1..end].trim()))
 }
 
-fn optional_nstring(text: &str) -> NString<'static> {
+fn optional_nstring(text: &str) -> Result<NString<'static>, PresentField> {
     let text = text.trim();
     if text.is_empty() {
-        return NString::NIL;
+        return Ok(NString::NIL);
     }
-    NString::try_from(text.to_string()).unwrap_or(NString::NIL)
+    NString::try_from(text.to_string()).map_err(|_| PresentField)
 }
 
 fn content_type(raw: &[u8]) -> (String, String, Vec<(IString<'static>, IString<'static>)>) {

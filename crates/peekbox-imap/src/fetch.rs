@@ -56,9 +56,7 @@ fn append_fetch(
             items.push(item);
         }
     }
-    let Ok(data) = Data::fetch(mail.seq, items) else {
-        return Ok(());
-    };
+    let data = Data::fetch(mail.seq, items).map_err(|_| FetchFail::Nul)?;
     out.extend(wire::data_line(data));
     Ok(())
 }
@@ -74,11 +72,13 @@ fn one_item<'a>(
         MessageDataItemName::BodyStructure => {
             MessageDataItem::BodyStructure(structure(&mail.raw).ok_or(FetchFail::Bad)?)
         }
-        MessageDataItemName::Envelope => MessageDataItem::Envelope(envelope(&mail.raw)),
+        MessageDataItemName::Envelope => {
+            MessageDataItem::Envelope(envelope(&mail.raw).map_err(|_| FetchFail::Nul)?)
+        }
         MessageDataItemName::Flags => MessageDataItem::Flags(flag_list(&mail.flags)),
         MessageDataItemName::InternalDate => {
             let Some(date) = internal_date(&mail.internaldate) else {
-                return Ok(None);
+                return Err(FetchFail::Nul);
             };
             MessageDataItem::InternalDate(date)
         }
@@ -391,5 +391,98 @@ mod tests {
         assert!(!bare.contains("BODY[1.MIME] NIL"), "{bare}");
         let missing = fetch_body(raw, Section::Mime(part(2)));
         assert!(missing.contains("BODY[2.MIME] NIL"), "{missing}");
+    }
+
+    fn push_text(session: &mut crate::Session<peekbox_store::MemoryStore>, text: &str) -> String {
+        String::from_utf8(session.push(text.as_bytes())).expect("utf8")
+    }
+
+    fn store_with(body: Vec<u8>, internaldate: &str) -> peekbox_store::MemoryStore {
+        use peekbox_store::{CommitStore, JmapState, MailIn, MailboxRole, MailboxRow, MemoryStore};
+        let store = MemoryStore::new("");
+        store
+            .set_policy(peekbox_store::Policy::standard())
+            .expect("policy");
+        let list_state = JmapState::new("s0", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox_list(
+                "acct",
+                &[MailboxRow {
+                    id: "inbox".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+                &list_state,
+            )
+            .expect("list");
+        let mail_state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[MailIn {
+                    jmap_id: "A".to_string(),
+                    flags: Vec::new(),
+                    internaldate: internaldate.to_string(),
+                    body,
+                }],
+                &mail_state,
+            )
+            .expect("mail");
+        store
+    }
+
+    fn subject_nul() -> Vec<u8> {
+        let mut raw =
+            b"Date: Tue, 1 Jan 2020 00:00:00 +0000\r\nFrom: Ada <ada@example.com>\r\nSubject: hi"
+                .to_vec();
+        raw.push(0);
+        raw.extend_from_slice(b"there\r\n\r\n");
+        raw
+    }
+
+    #[test]
+    fn a_present_subject_nul_is_no_store() {
+        let mut imap = crate::Session::authenticated(
+            store_with(subject_nul(), "2020-01-01T00:00:00Z"),
+            vec!["acct".to_string()],
+        );
+        let selected = push_text(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let reply = push_text(&mut imap, "A2 FETCH 1 ENVELOPE\r\n");
+        assert!(reply.contains("A2 NO"), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("NIL"), "{reply}");
+        assert!(!reply.contains("OK"), "{reply}");
+    }
+
+    #[test]
+    fn an_envelope_without_a_nul_returns_the_subject() {
+        let raw = b"Date: Tue, 1 Jan 2020 00:00:00 +0000\r\nFrom: Ada <ada@example.com>\r\nSubject: hi\r\n\r\n";
+        let bytes = one_item_lines(raw, MessageDataItemName::Envelope).expect("envelope");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("hi"), "{text}");
+        assert!(text.contains("Ada"), "{text}");
+        assert!(!text.contains('\0'), "{text}");
+    }
+
+    #[test]
+    fn a_bad_internal_date_is_no_store() {
+        let mut imap = crate::Session::authenticated(
+            store_with(b"Subject: hi\r\n\r\n".to_vec(), "2026-13-01T00:00:00Z"),
+            vec!["acct".to_string()],
+        );
+        let selected = push_text(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("EXISTS"), "{selected}");
+        let reply = push_text(&mut imap, "A2 FETCH 1 INTERNALDATE\r\n");
+        assert!(reply.contains("A2 NO"), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("OK"), "{reply}");
+        assert!(!reply.contains("FETCH"), "{reply}");
+        let uid = push_text(&mut imap, "A3 UID FETCH 1:* INTERNALDATE\r\n");
+        assert!(uid.contains("A3 NO"), "{uid}");
+        assert!(uid.contains("store"), "{uid}");
+        assert!(!uid.contains("OK"), "{uid}");
+        assert!(!uid.contains("FETCH"), "{uid}");
     }
 }
