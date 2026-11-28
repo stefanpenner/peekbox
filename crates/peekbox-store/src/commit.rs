@@ -489,17 +489,14 @@ mod tests {
     use super::mailbox;
     use crate::bucket::Bucket;
     use crate::key::{self, hash16};
-    use crate::manifest::{Entry, JmapState, Kind, Manifest};
+    use crate::manifest::{Entry, Kind, Manifest};
     use crate::memory::MemoryStore;
     use crate::policy::Policy;
     use crate::store::read_mailbox;
+    use crate::test_state::state;
     use crate::uid::synth_uid;
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-
-    fn state(email: &str) -> JmapState {
-        JmapState::new(email, "m1", "c1", "a1").unwrap()
-    }
 
     fn mail(id: &str, flags: &str, date: &str, body: &[u8]) -> crate::commit::MailIn {
         crate::commit::MailIn {

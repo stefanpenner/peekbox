@@ -397,14 +397,11 @@ mod tests {
 
     use super::{visible_view, RawManifest, VisibleView};
     use crate::key::{hash16, manifest_key};
-    use crate::manifest::{Entry, JmapState, Kind, Manifest};
+    use crate::manifest::{Entry, Kind, Manifest};
+    use crate::test_state::state;
     use crate::uid::synth_uid;
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-
-    fn state(email: &str) -> JmapState {
-        JmapState::new(email, "m1", "c1", "a1").unwrap()
-    }
 
     fn entry(uid: u32, id: &str) -> Entry {
         Entry {

@@ -142,10 +142,7 @@ fn shared_parent(rows: &[ResumeRow]) -> bool {
 mod tests {
     use super::{sync_state, Resume, ResumeRow};
     use crate::manifest::{JmapState, Kind};
-
-    fn state(email: &str) -> JmapState {
-        JmapState::new(email, "m1", "c1", "a1").unwrap()
-    }
+    use crate::test_state::state;
 
     fn row(key: &str, seq: u64, parent: u64, kind: Kind, email: Option<&str>) -> ResumeRow {
         ResumeRow {

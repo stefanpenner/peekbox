@@ -1109,13 +1109,9 @@ mod tests {
     };
     use crate::bucket::Bucket;
     use crate::key::{self, hash16};
-    use crate::manifest::JmapState;
     use crate::memory::MemoryStore;
     use crate::resume::Resume;
-
-    fn state(email: &str) -> JmapState {
-        JmapState::new(email, "m1", "c1", "a1").unwrap()
-    }
+    use crate::test_state::state;
 
     fn row(id: &str, name: &str) -> MailboxRow {
         MailboxRow {

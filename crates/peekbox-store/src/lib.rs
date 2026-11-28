@@ -32,3 +32,6 @@ pub use policy::Policy;
 pub use resume::Resume;
 pub use s3::{S3Config, S3Store};
 pub use store::{read_mailbox, CommitStore, ListedManifest, ReadStore};
+
+#[cfg(test)]
+mod test_state;

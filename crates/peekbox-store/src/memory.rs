@@ -547,17 +547,14 @@ mod tests {
     use crate::commit::MailIn;
     use crate::error::{Error, ErrorKind};
     use crate::key::{self, may_prune};
-    use crate::manifest::{JmapState, Kind, Manifest};
+    use crate::manifest::{Kind, Manifest};
     use crate::policy::Policy;
     use crate::resume::Resume;
     use crate::store::{read_mailbox, CommitStore, ReadStore};
+    use crate::test_state::state;
 
     fn has_bytes(body: &[u8], needle: &[u8]) -> bool {
         body.windows(needle.len()).any(|window| window == needle)
-    }
-
-    fn state(email: &str) -> JmapState {
-        JmapState::new(email, "m1", "c1", "a1").unwrap()
     }
 
     fn mail(id: &str, body: &[u8]) -> MailIn {
