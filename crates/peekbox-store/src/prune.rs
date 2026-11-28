@@ -89,4 +89,51 @@ mod tests {
         let selected = select_prune(&records, 10, &retained(), 1000, 1).unwrap();
         assert!(selected.is_empty());
     }
+
+    fn u64_at(value: &serde_json::Value, key: &str) -> u64 {
+        value[key].as_u64().expect(key)
+    }
+
+    #[test]
+    fn prune_json() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/prune.json"
+        )))
+        .expect("prune json");
+        let rows = file["records"].as_array().expect("records");
+        let records: Vec<PruneRecord> = rows
+            .iter()
+            .map(|row| PruneRecord {
+                key: row["key"].as_str().expect("key").to_string(),
+                seq: u64_at(row, "seq"),
+                written_unix: u64_at(row, "written_unix"),
+                jmap_ids: row
+                    .get("jmap_ids")
+                    .map(|ids| {
+                        ids.as_array()
+                            .expect("jmap_ids")
+                            .iter()
+                            .map(|id| id.as_str().expect("id").to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let retained_ids = BTreeSet::new();
+        let selected = select_prune(
+            &records,
+            u64_at(&file, "retained_seq"),
+            &retained_ids,
+            u64_at(&file, "now_unix"),
+            u64_at(&file, "retention_secs"),
+        )
+        .expect("prune");
+        let expect: Vec<String> = rows
+            .iter()
+            .filter(|row| row["selected"].as_bool().expect("selected"))
+            .map(|row| row["key"].as_str().expect("key").to_string())
+            .collect();
+        assert_eq!(selected, expect);
+    }
 }

@@ -236,4 +236,106 @@ mod tests {
         forked.push(row_in("mail/box", "e", 3, 1, Kind::Confirm, Some("s3"), 3));
         assert_eq!(sync_state(&forked).unwrap(), Resume::Fork);
     }
+
+    fn kind_from(value: &serde_json::Value) -> Kind {
+        match value.as_str().expect("kind") {
+            "delta" => Kind::Delta,
+            "snapshot" => Kind::Snapshot,
+            "confirm" => Kind::Confirm,
+            other => panic!("kind {other}"),
+        }
+    }
+
+    fn row_from(value: &serde_json::Value) -> ResumeRow {
+        let jmap_state = value.get("email").map(|email| {
+            JmapState::new(
+                email.as_str().expect("email"),
+                value["mailbox"].as_str().expect("mailbox"),
+                value["contact_card"].as_str().expect("contact_card"),
+                value["address_book"].as_str().expect("address_book"),
+            )
+            .expect("tokens")
+        });
+        ResumeRow {
+            tree: "mail".to_string(),
+            key: value["key"].as_str().expect("key").to_string(),
+            seq: value["seq"].as_u64().expect("seq"),
+            parent: value["parent"].as_u64().expect("parent"),
+            kind: kind_from(&value["kind"]),
+            jmap_state,
+            written_unix: value
+                .get("written_unix")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+        }
+    }
+
+    fn rows_from(value: &serde_json::Value) -> Vec<ResumeRow> {
+        value
+            .as_array()
+            .expect("records")
+            .iter()
+            .map(row_from)
+            .collect()
+    }
+
+    fn expect_resume(got: &Resume, expect: &serde_json::Value) {
+        match expect.as_str() {
+            Some("fork") => assert_eq!(*got, Resume::Fork),
+            Some("none") => assert_eq!(*got, Resume::Empty),
+            Some(other) => panic!("result {other}"),
+            None => {
+                assert_eq!(expect["kind"].as_str(), Some("token"));
+                match got {
+                    Resume::State(state) => {
+                        assert_eq!(state.email(), expect["email"].as_str().expect("email"));
+                        assert_eq!(
+                            state.mailbox(),
+                            expect["mailbox"].as_str().expect("mailbox")
+                        );
+                        assert_eq!(
+                            state.contact_card(),
+                            expect["contact_card"].as_str().expect("contact_card")
+                        );
+                        assert_eq!(
+                            state.address_book(),
+                            expect["address_book"].as_str().expect("address_book")
+                        );
+                    }
+                    Resume::Fork => panic!("expected token, got fork"),
+                    Resume::Empty => panic!("expected token, got none"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resume_json() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/resume.json"
+        )))
+        .expect("resume json");
+        let newest = rows_from(&file["newest"]["records"]);
+        expect_resume(
+            &sync_state(&newest).expect("newest"),
+            &file["newest"]["result"],
+        );
+
+        let mut forked = newest.clone();
+        forked.push(row_from(&file["fork"]["extra"]));
+        expect_resume(&sync_state(&forked).expect("fork"), &file["fork"]["result"]);
+
+        // The case names no rows. The input is the delta rows from newest.
+        let deltas: Vec<ResumeRow> = newest
+            .iter()
+            .filter(|row| row.kind == Kind::Delta)
+            .cloned()
+            .collect();
+        expect_resume(
+            &sync_state(&deltas).expect("delta_only"),
+            &file["delta_only"]["result"],
+        );
+        expect_resume(&sync_state(&[]).expect("empty"), &file["empty"]["result"]);
+    }
 }

@@ -32,4 +32,39 @@ mod tests {
         assert_eq!(seq_of(&uids, 5), Some(2));
         assert_eq!(seq_of(&uids, 2), None);
     }
+
+    fn u32_value(value: &serde_json::Value) -> u32 {
+        u32::try_from(value.as_u64().expect("number")).expect("u32")
+    }
+
+    fn opt_u32(value: &serde_json::Value) -> Option<u32> {
+        if value.is_null() {
+            None
+        } else {
+            Some(u32_value(value))
+        }
+    }
+
+    #[test]
+    fn bijection_json() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/bijection.json"
+        )))
+        .expect("bijection json");
+        let uids: Vec<u32> = file["uids"]
+            .as_array()
+            .expect("uids")
+            .iter()
+            .map(u32_value)
+            .collect();
+        for case in file["uid_of"].as_array().expect("uid_of") {
+            let seq = u32_value(&case["seq"]);
+            assert_eq!(uid_of(&uids, seq), opt_u32(&case["uid"]), "uid_of {seq}");
+        }
+        for case in file["seq_of"].as_array().expect("seq_of") {
+            let uid = u32_value(&case["uid"]);
+            assert_eq!(seq_of(&uids, uid), opt_u32(&case["seq"]), "seq_of {uid}");
+        }
+    }
 }
