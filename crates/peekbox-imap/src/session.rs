@@ -47,6 +47,7 @@ pub struct Session<S> {
     last_exists: Option<u32>,
     idle_tag: Option<Tag<'static>>,
     max_pin_secs: u64,
+    command_names: Vec<&'static str>,
 }
 
 impl<S: ReadStore> Session<S> {
@@ -76,6 +77,7 @@ impl<S: ReadStore> Session<S> {
     /// Accept client bytes and return the server bytes.
     #[must_use]
     pub fn push(&mut self, input: &[u8]) -> Vec<u8> {
+        self.command_names.clear();
         if self.logged_out() {
             return Vec::new();
         }
@@ -115,6 +117,12 @@ impl<S: ReadStore> Session<S> {
         matches!(self.phase, Phase::Logout)
     }
 
+    /// Command names that the last [`push`](Self::push) handled, in order.
+    #[must_use]
+    pub fn command_names(&self) -> &[&str] {
+        self.command_names.as_slice()
+    }
+
     fn open(store: S, accounts: Vec<String>, plain: bool, phase: Phase) -> Self {
         Self {
             store,
@@ -127,6 +135,7 @@ impl<S: ReadStore> Session<S> {
             last_exists: None,
             idle_tag: None,
             max_pin_secs: 86_400,
+            command_names: Vec::new(),
         }
     }
 

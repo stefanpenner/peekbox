@@ -27,7 +27,9 @@ const MAX_WILD: usize = 256;
 
 impl<S: ReadStore> Session<S> {
     pub(super) fn dispatch(&mut self, command: &Command<'_>) -> Vec<u8> {
-        if is_write(command.body.name()) {
+        let name = command.body.name();
+        self.command_names.push(name);
+        if is_write(name) {
             return wire::no(&command.tag, Some(Code::ReadOnly), "read-only");
         }
         if !self.authed() && needs_auth(&command.body) {

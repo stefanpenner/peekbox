@@ -4,8 +4,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use imap_codec::decode::{CommandDecodeError, Decoder};
-use imap_codec::CommandCodec;
 use peekbox_imap::Session;
 use peekbox_metrics::{ErrorKind as MetricError, Metrics};
 use peekbox_store::ReadStore;
@@ -234,16 +232,9 @@ where
     let account = user.accounts.first().cloned().unwrap_or_default();
     let mut session = Session::authenticated(store, user.accounts);
     session.set_max_pin_secs(settings.max_pin_secs());
-    let mut span = CommandSpan::new();
     if !pending.is_empty() {
-        let Some((next, out)) = push_session(
-            session,
-            pending,
-            Arc::clone(&metrics),
-            account.clone(),
-            &mut span,
-        )
-        .await
+        let Some((next, out)) =
+            push_session(session, pending, Arc::clone(&metrics), account.clone()).await
         else {
             metrics.record_error(MetricError::Protocol, &account);
             return;
@@ -253,15 +244,7 @@ where
             return;
         }
     }
-    session_loop(
-        &mut io,
-        session,
-        metrics,
-        account,
-        settings.idle_poll(),
-        &mut span,
-    )
-    .await;
+    session_loop(&mut io, session, metrics, account, settings.idle_poll()).await;
 }
 
 async fn run_plain<S>(mut io: TcpStream, settings: Settings, store: S, metrics: Arc<Metrics>)
@@ -273,14 +256,12 @@ where
     if !send(&mut io, &session.greeting()).await {
         return;
     }
-    let mut span = CommandSpan::new();
     session_loop(
         &mut io,
         session,
         metrics,
         String::new(),
         settings.idle_poll(),
-        &mut span,
     )
     .await;
 }
@@ -341,7 +322,6 @@ async fn session_loop<IO, S>(
     metrics: Arc<Metrics>,
     account: String,
     poll: std::time::Duration,
-    span: &mut CommandSpan,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin,
     S: ReadStore + Send + 'static,
@@ -376,7 +356,7 @@ async fn session_loop<IO, S>(
             Chunk::Data(size) => {
                 let bytes = buf[..size].to_vec();
                 let Some((next, out)) =
-                    push_session(session, bytes, Arc::clone(&metrics), account.clone(), span).await
+                    push_session(session, bytes, Arc::clone(&metrics), account.clone()).await
                 else {
                     metrics.record_error(MetricError::Protocol, &account);
                     break;
@@ -395,17 +375,15 @@ async fn push_session<S>(
     bytes: Vec<u8>,
     metrics: Arc<Metrics>,
     account: String,
-    span: &mut CommandSpan,
 ) -> Option<(Session<S>, Vec<u8>)>
 where
     S: ReadStore + Send + 'static,
 {
-    let names = span.names(&bytes);
     off_runtime(move || {
         let started = Instant::now();
         let out = session.push(&bytes);
         let seconds = started.elapsed().as_secs_f64();
-        for name in names {
+        for name in session.command_names() {
             metrics.observe_command(name, &account, seconds);
         }
         note_store(&metrics, &out, &account);
@@ -465,110 +443,6 @@ fn apply(metrics: &Metrics, notes: &[Note], account: &str) {
             Note::Fail(Fail::Protocol) => metrics.record_error(MetricError::Protocol, ""),
         }
     }
-}
-
-// A literal above this size is not timed. The body is skipped.
-const MAX_LITERAL: usize = 64 * 1024;
-const MAX_SPAN: usize = 128 * 1024;
-
-struct CommandSpan {
-    pending: Vec<u8>,
-    skip: usize,
-}
-
-impl CommandSpan {
-    const fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-            skip: 0,
-        }
-    }
-
-    fn names(&mut self, chunk: &[u8]) -> Vec<&'static str> {
-        let chunk = self.eat_skip(chunk);
-        if self.pending.len().saturating_add(chunk.len()) > MAX_SPAN {
-            self.pending.clear();
-        }
-        if chunk.len() > MAX_SPAN {
-            return Vec::new();
-        }
-        self.pending.extend_from_slice(chunk);
-        let mut names = Vec::new();
-        loop {
-            match self.next_step() {
-                SpanStep::Stop => break,
-                SpanStep::Drop(length) => {
-                    self.pending.clear();
-                    self.skip = length;
-                    break;
-                }
-                SpanStep::Clear => {
-                    self.pending.clear();
-                    break;
-                }
-                SpanStep::SkipLine(cut) => {
-                    self.pending.drain(..=cut);
-                }
-                SpanStep::Take { used, name } => {
-                    names.push(name);
-                    self.pending.drain(..used);
-                }
-            }
-        }
-        names
-    }
-
-    fn eat_skip<'a>(&mut self, chunk: &'a [u8]) -> &'a [u8] {
-        if self.skip == 0 {
-            return chunk;
-        }
-        if chunk.len() <= self.skip {
-            self.skip -= chunk.len();
-            return b"";
-        }
-        let rest = &chunk[self.skip..];
-        self.skip = 0;
-        rest
-    }
-
-    fn next_step(&self) -> SpanStep {
-        match CommandCodec::new().decode(&self.pending) {
-            Ok((rest, command)) => {
-                let used = self.pending.len() - rest.len();
-                if used == 0 {
-                    SpanStep::Stop
-                } else {
-                    SpanStep::Take {
-                        used,
-                        name: command.body.name(),
-                    }
-                }
-            }
-            Err(CommandDecodeError::Incomplete) => SpanStep::Stop,
-            Err(CommandDecodeError::LiteralFound { length, .. }) => {
-                let length = usize::try_from(length).unwrap_or(usize::MAX);
-                if length > MAX_LITERAL {
-                    SpanStep::Drop(length)
-                } else {
-                    SpanStep::Stop
-                }
-            }
-            Err(CommandDecodeError::Failed) => {
-                match self.pending.iter().position(|byte| *byte == b'\n') {
-                    Some(cut) => SpanStep::SkipLine(cut),
-                    None => SpanStep::Clear,
-                }
-            }
-        }
-    }
-}
-
-enum SpanStep {
-    Stop,
-    Drop(usize),
-    Clear,
-    SkipLine(usize),
-    Take { used: usize, name: &'static str },
 }
 
 fn note_store(metrics: &Metrics, out: &[u8], account: &str) {
@@ -693,7 +567,7 @@ mod tests {
     use peekbox_store::MemoryStore;
     use tokio::net::TcpListener;
 
-    use super::{note_store, off_runtime, pull_accepts, push_session, CommandSpan};
+    use super::{note_store, off_runtime, pull_accepts, push_session};
 
     #[tokio::test]
     async fn store_work_can_block_on() {
@@ -782,13 +656,11 @@ mod tests {
     async fn push_records_each_pipelined_command() {
         let metrics = Arc::new(Metrics::new());
         let session = Session::authenticated(MemoryStore::new(""), vec!["ada".to_owned()]);
-        let mut span = CommandSpan::new();
         let (_session, _out) = push_session(
             session,
             b"A1 NOOP\r\nA2 CAPABILITY\r\n".to_vec(),
             Arc::clone(&metrics),
             "ada".to_owned(),
-            &mut span,
         )
         .await
         .expect("push");
@@ -801,13 +673,11 @@ mod tests {
     async fn push_records_a_split_command() {
         let metrics = Arc::new(Metrics::new());
         let session = Session::authenticated(MemoryStore::new(""), vec!["ada".to_owned()]);
-        let mut span = CommandSpan::new();
         let (session, _) = push_session(
             session,
             b"A1 NOO".to_vec(),
             Arc::clone(&metrics),
             "ada".to_owned(),
-            &mut span,
         )
         .await
         .expect("push");
@@ -817,7 +687,6 @@ mod tests {
             b"P\r\nA2 CAPABILITY\r\n".to_vec(),
             Arc::clone(&metrics),
             "ada".to_owned(),
-            &mut span,
         )
         .await
         .expect("push");
@@ -825,6 +694,38 @@ mod tests {
         assert_eq!(command_count(&text, "NOOP"), 1, "{text}");
         assert_eq!(command_count(&text, "CAPABILITY"), 1, "{text}");
         let _ = session;
+    }
+
+    #[tokio::test]
+    async fn a_large_literal_does_not_rename_the_next_command() {
+        let metrics = Arc::new(Metrics::new());
+        let session = Session::authenticated(MemoryStore::new(""), vec!["ada".to_owned()]);
+        let limit = 128 * 1024;
+        let literal = limit + 1;
+        let mut head = format!("A1 SEARCH TEXT {{{literal}+}}\r\n").into_bytes();
+        head.push(b'x');
+        let (session, _) = push_session(
+            session,
+            head.clone(),
+            Arc::clone(&metrics),
+            "ada".to_owned(),
+        )
+        .await
+        .expect("push");
+        let mut body = b"A9 CAPABILITY\r\n".to_vec();
+        body.resize(limit - head.len() + 1, b'x');
+        let (session, _) = push_session(session, body, Arc::clone(&metrics), "ada".to_owned())
+            .await
+            .expect("push");
+        let sent = 1 + (limit - head.len() + 1);
+        let mut tail = vec![b'y'; literal - sent];
+        tail.extend_from_slice(b"\r\nA2 NOOP\r\n");
+        let (_session, _) = push_session(session, tail, Arc::clone(&metrics), "ada".to_owned())
+            .await
+            .expect("push");
+        let text = metrics.render();
+        assert_eq!(command_count(&text, "NOOP"), 1, "{text}");
+        assert_eq!(command_count(&text, "CAPABILITY"), 0, "{text}");
     }
 
     #[test]
