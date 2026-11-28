@@ -1,5 +1,7 @@
 //! Header, body, envelope, and structure views of one raw message.
 
+use std::borrow::Cow;
+
 use chrono::{DateTime as ChronoDate, Timelike};
 use imap_codec::imap_types::body::{BasicFields, Body, BodyStructure, SpecificFields};
 use imap_codec::imap_types::core::{IString, NString};
@@ -60,18 +62,21 @@ pub(crate) fn body_bytes(raw: &[u8]) -> &[u8] {
     split_at_blank(raw).map_or(b"", |at| &raw[at + 4..])
 }
 
-pub(crate) fn borrowed_section<'a>(
+/// `None` means the section is absent. `Some` empty bytes means the section is present and empty.
+pub(crate) fn section_bytes<'a>(
     raw: &'a [u8],
     section: Option<&Section<'_>>,
-) -> Option<&'a [u8]> {
+) -> Option<Cow<'a, [u8]>> {
     match section {
-        None => Some(raw),
-        Some(Section::Text(part)) if part_ok(part.as_ref()) => Some(body_bytes(raw)),
-        Some(Section::Part(part)) if part_one(part) => Some(body_bytes(raw)),
-        Some(Section::Part(_) | Section::Mime(_) | Section::Text(_)) => Some(b""),
-        Some(Section::Header(_) | Section::HeaderFields(_, _) | Section::HeaderFieldsNot(_, _)) => {
-            None
-        }
+        None => Some(Cow::Borrowed(raw)),
+        Some(Section::Text(part)) if part_ok(part.as_ref()) => Some(Cow::Borrowed(body_bytes(raw))),
+        Some(Section::Part(part)) if part_one(part) => Some(Cow::Borrowed(body_bytes(raw))),
+        Some(
+            section @ (Section::Header(part)
+            | Section::HeaderFields(part, _)
+            | Section::HeaderFieldsNot(part, _)),
+        ) if part_ok(part.as_ref()) => Some(Cow::Owned(owned_section(raw, Some(section)))),
+        Some(_) => None,
     }
 }
 

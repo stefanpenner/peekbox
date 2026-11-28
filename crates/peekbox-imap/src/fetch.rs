@@ -1,5 +1,6 @@
 //! FETCH items for one message.
 
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 
 use imap_codec::imap_types::core::NString;
@@ -11,7 +12,7 @@ use imap_codec::imap_types::response::Data;
 use imap_codec::imap_types::sequence::SequenceSet;
 
 use crate::body::{
-    borrowed_section, envelope, internal_date, nstring, nstring_vec, owned_section, structure,
+    envelope, internal_date, nstring, nstring_vec, owned_section, section_bytes, structure,
 };
 use crate::mail::Mail;
 use crate::section::slice_partial;
@@ -112,11 +113,13 @@ fn section_nstring<'a>(
     section: Option<&Section<'_>>,
     partial: Option<(u32, NonZeroU32)>,
 ) -> NString<'a> {
-    if let Some(bytes) = borrowed_section(raw, section) {
-        return nstring(partial_slice(bytes, partial));
+    let Some(bytes) = section_bytes(raw, section) else {
+        return NString::NIL;
+    };
+    match bytes {
+        Cow::Borrowed(bytes) => nstring(partial_slice(bytes, partial)),
+        Cow::Owned(bytes) => nstring_vec(partial_slice(&bytes, partial).to_vec()),
     }
-    let owned = owned_section(raw, section);
-    nstring_vec(partial_slice(&owned, partial).to_vec())
 }
 
 fn partial_slice(bytes: &[u8], partial: Option<(u32, NonZeroU32)>) -> &[u8] {
@@ -184,4 +187,56 @@ fn indexes(set: &SequenceSet, mails: &[Mail], uid: bool) -> Vec<usize> {
         .filter_map(|seq| usize::try_from(seq).ok()?.checked_sub(1))
         .filter(|index| *index < mails.len())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use imap_codec::imap_types::core::Vec1;
+    use imap_codec::imap_types::fetch::{
+        MacroOrMessageDataItemNames, MessageDataItemName, Part, Section,
+    };
+    use imap_codec::imap_types::sequence::SequenceSet;
+
+    use super::fetch_lines;
+    use crate::mail::Mail;
+
+    fn part(n: u32) -> Part {
+        Part(Vec1::from(NonZeroU32::new(n).expect("part")))
+    }
+
+    fn fetch_body(raw: &[u8], section: Section<'static>) -> String {
+        let mail = Mail {
+            seq: 1,
+            uid: 1,
+            flags: Vec::new(),
+            internaldate: "2020-01-01T00:00:00Z".to_string(),
+            size: u64::try_from(raw.len()).unwrap_or(0),
+            raw: raw.to_vec(),
+        };
+        let spec =
+            MacroOrMessageDataItemNames::MessageDataItemNames(vec![MessageDataItemName::BodyExt {
+                section: Some(section),
+                partial: None,
+                peek: true,
+            }]);
+        let set = SequenceSet::try_from("1").expect("set");
+        let bytes = fetch_lines(std::slice::from_ref(&mail), &set, &spec, false).expect("fetch");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn a_missing_part_is_nil_and_an_empty_body_is_empty() {
+        let raw = b"Subject: hi\r\n\r\n";
+        let missing = fetch_body(raw, Section::Part(part(2)));
+        assert!(missing.contains("BODY[2] NIL"), "{missing}");
+        assert!(!missing.contains("BODY[2] \"\""), "{missing}");
+        let empty = fetch_body(raw, Section::Text(None));
+        assert!(empty.contains("BODY[TEXT] \"\""), "{empty}");
+        assert!(!empty.contains("NIL"), "{empty}");
+        let header = fetch_body(raw, Section::Header(None));
+        assert!(header.contains("Subject: hi"), "{header}");
+        assert!(!header.contains("NIL"), "{header}");
+    }
 }
