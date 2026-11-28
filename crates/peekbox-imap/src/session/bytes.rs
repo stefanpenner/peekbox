@@ -11,6 +11,8 @@ use crate::reject::is_write;
 use crate::wire;
 
 const MAX_LINE: usize = 1024 * 1024;
+/// Low 32 bits are body bytes still due. Bit 32 means the command CRLF is still due.
+const CRLF_DUE: usize = 1 << 32;
 
 pub(super) enum Step {
     Need,
@@ -63,14 +65,29 @@ impl<S: ReadStore> Session<S> {
         if self.discard == 0 {
             return false;
         }
-        let take = self.discard.min(self.buffer.len());
-        self.buffer.drain(..take);
-        self.discard -= take;
-        if self.discard == 0 && self.buffer.starts_with(b"\r\n") {
-            // The command CRLF after a rejected body is not a new line.
-            self.buffer.drain(..2);
+        let due = self.discard & CRLF_DUE != 0;
+        let mut left = self.discard & (CRLF_DUE - 1);
+        if left > 0 {
+            let take = left.min(self.buffer.len());
+            self.buffer.drain(..take);
+            left -= take;
         }
-        self.discard > 0
+        if left > 0 {
+            self.discard = left | if due { CRLF_DUE } else { 0 };
+            return true;
+        }
+        if !due {
+            self.discard = 0;
+            return false;
+        }
+        // Bytes before the command CRLF belong to this command.
+        if let Some(end) = command_crlf(&self.buffer) {
+            self.buffer.drain(..end);
+            self.discard = 0;
+            return false;
+        }
+        self.discard = CRLF_DUE;
+        true
     }
 
     fn step_command(&mut self, buffer: Vec<u8>) -> Step {
@@ -185,13 +202,12 @@ impl<S: ReadStore> Session<S> {
 /// Decide the buffer and the reply for one rejected literal.
 ///
 /// A sync literal does not wait. Bytes after its header are the next command.
-/// A non-sync literal drops exactly `length` body bytes, then one command CRLF.
+/// A non-sync body ends at the command CRLF. Bytes before that CRLF stay in the command.
 #[must_use]
 pub fn literal_reject(buffer: Vec<u8>) -> LiteralReject {
     match open_literal(&buffer) {
         None => LiteralReject::Pass(buffer),
-        Some(Open::Wait) => LiteralReject::Need(buffer),
-        Some(Open::Reject {
+        Some(OpenReject {
             at,
             rest_from,
             discard,
@@ -209,48 +225,35 @@ pub fn literal_reject(buffer: Vec<u8>) -> LiteralReject {
     }
 }
 
-enum Open {
-    Wait,
-    Reject {
-        at: usize,
-        rest_from: usize,
-        discard: usize,
-    },
+struct OpenReject {
+    at: usize,
+    rest_from: usize,
+    discard: usize,
 }
 
-fn open_literal(buffer: &[u8]) -> Option<Open> {
+fn open_literal(buffer: &[u8]) -> Option<OpenReject> {
     let mut index = 0;
     let mut saw = false;
     let mut at = 0;
     loop {
-        if saw
-            && buffer
-                .get(index..)
-                .is_some_and(|tail| tail.starts_with(b"\r\n"))
-        {
-            return Some(Open::Reject {
-                at,
-                rest_from: index + 2,
-                discard: 0,
-            });
-        }
         if index >= buffer.len() {
             break;
         }
         match next_piece(buffer, index) {
             Piece::None => {
                 if saw {
-                    return Some(Open::Wait);
+                    return Some(due_crlf(at, buffer.len()));
                 }
                 return None;
             }
-            Piece::Line { at: line_at } => {
+            Piece::Line { end } => {
                 if !saw {
                     return None;
                 }
-                return Some(Open::Reject {
+                // The line tail is still this command. The next command starts after the CRLF.
+                return Some(OpenReject {
                     at,
-                    rest_from: line_at,
+                    rest_from: end,
                     discard: 0,
                 });
             }
@@ -259,7 +262,7 @@ fn open_literal(buffer: &[u8]) -> Option<Open> {
                 at = end;
                 if mode == LiteralMode::Sync {
                     // The client has not sent a body. The tail is the next command.
-                    return Some(Open::Reject {
+                    return Some(OpenReject {
                         at,
                         rest_from: end,
                         discard: 0,
@@ -268,10 +271,10 @@ fn open_literal(buffer: &[u8]) -> Option<Open> {
                 let need = usize::try_from(length).unwrap_or(usize::MAX);
                 let have = buffer.len().saturating_sub(end);
                 if have < need {
-                    return Some(Open::Reject {
+                    return Some(OpenReject {
                         at,
                         rest_from: buffer.len(),
-                        discard: need - have,
+                        discard: (need - have) | CRLF_DUE,
                     });
                 }
                 index = end.saturating_add(need);
@@ -281,17 +284,21 @@ fn open_literal(buffer: &[u8]) -> Option<Open> {
     if !saw {
         return None;
     }
-    Some(Open::Reject {
+    Some(due_crlf(at, buffer.len()))
+}
+
+fn due_crlf(at: usize, len: usize) -> OpenReject {
+    OpenReject {
         at,
-        rest_from: buffer.len(),
-        discard: 0,
-    })
+        rest_from: len,
+        discard: CRLF_DUE,
+    }
 }
 
 enum Piece {
     None,
     Line {
-        at: usize,
+        end: usize,
     },
     Header {
         end: usize,
@@ -304,7 +311,7 @@ fn next_piece(buffer: &[u8], from: usize) -> Piece {
     let mut index = from;
     while index < buffer.len() {
         if buffer[index] == b'\r' && buffer.get(index + 1) == Some(&b'\n') {
-            return Piece::Line { at: from };
+            return Piece::Line { end: index + 2 };
         }
         if buffer[index] == b'{' {
             if let Some(header) = read_header(&buffer[index..]) {
@@ -318,6 +325,13 @@ fn next_piece(buffer: &[u8], from: usize) -> Piece {
         index += 1;
     }
     Piece::None
+}
+
+fn command_crlf(buffer: &[u8]) -> Option<usize> {
+    match next_piece(buffer, 0) {
+        Piece::Line { end } => Some(end),
+        Piece::None | Piece::Header { .. } => None,
+    }
 }
 
 fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {

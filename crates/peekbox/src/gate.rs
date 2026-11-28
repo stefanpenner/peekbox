@@ -18,6 +18,8 @@ use crate::wire;
 
 const MAX_LINE: usize = 1_048_576;
 const MAX_SASL: usize = 16 * 1024;
+/// Low 32 bits are body bytes still due. Bit 32 means the command CRLF is still due.
+const CRLF_DUE: usize = 1 << 32;
 
 /// What the socket loop records. None of these fields is a secret.
 #[derive(Clone, Copy)]
@@ -199,13 +201,28 @@ impl Gate {
         if self.discard == 0 {
             return false;
         }
-        let take = self.discard.min(self.buffer.len());
-        self.buffer.drain(..take);
-        self.discard -= take;
-        if self.discard == 0 && self.buffer.starts_with(b"\r\n") {
-            self.buffer.drain(..2);
+        let due = self.discard & CRLF_DUE != 0;
+        let mut left = self.discard & (CRLF_DUE - 1);
+        if left > 0 {
+            let take = left.min(self.buffer.len());
+            self.buffer.drain(..take);
+            left -= take;
         }
-        self.discard > 0
+        if left > 0 {
+            self.discard = left | if due { CRLF_DUE } else { 0 };
+            return true;
+        }
+        if !due {
+            self.discard = 0;
+            return false;
+        }
+        if let Some(at) = self.buffer.windows(2).position(|pair| pair == b"\r\n") {
+            self.buffer.drain(..at + 2);
+            self.discard = 0;
+            return false;
+        }
+        self.discard = CRLF_DUE;
+        true
     }
 
     fn step_command(&mut self) -> Action {
@@ -600,11 +617,11 @@ mod tests {
         let plain_bad = plain.push(b"A1 LOGIN ada {5+}\r\n");
         assert!(padded_bad.len() < 8192, "{}", padded_bad.len());
         assert_eq!(padded_bad, plain_bad);
-        let next = String::from_utf8_lossy(&padded.push(b"helloA3 NOOP\r\n")).into_owned();
+        let next = String::from_utf8_lossy(&padded.push(b"hello\r\nA3 NOOP\r\n")).into_owned();
         assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
         assert_eq!(
             next,
-            String::from_utf8_lossy(&plain.push(b"helloA3 NOOP\r\n"))
+            String::from_utf8_lossy(&plain.push(b"hello\r\nA3 NOOP\r\n"))
         );
 
         let mut append = gate();
@@ -656,6 +673,33 @@ mod tests {
         let next = String::from_utf8_lossy(&logged_out.push(b"hello\r\nA3 NOOP\r\n")).into_owned();
         assert!(!next.contains("* BAD"), "{next}");
         assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+    }
+
+    #[test]
+    fn a_non_sync_tail_is_not_a_command() {
+        let mut pre = gate();
+        let tail =
+            String::from_utf8_lossy(&pre.push(b"A1 NOOP {5+}\r\nhelloA2 NOOP\r\n")).into_owned();
+        assert!(tail.contains("A1 BAD"), "{tail}");
+        assert!(!tail.contains("A2 OK"), "{tail}");
+    }
+
+    #[test]
+    fn a_later_crlf_closes_the_literal() {
+        let mut pre = gate();
+        let _ = pre.push(b"A2 SEARCH TEXT {5+}\r\nhello");
+        let next = String::from_utf8_lossy(&pre.push(b"\r\nA3 NOOP\r\n")).into_owned();
+        assert!(!next.contains("* BAD"), "{next}");
+        assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+
+        let mut parts = gate();
+        let bad = String::from_utf8_lossy(&parts.push(b"A2 SEARCH TEXT {5+}\r\nhel")).into_owned();
+        assert!(bad.contains("A2 BAD"), "{bad}");
+        let mid = String::from_utf8_lossy(&parts.push(b"lo")).into_owned();
+        assert!(!mid.contains("* BAD"), "{mid}");
+        let end = String::from_utf8_lossy(&parts.push(b"\r\nA3 NOOP\r\n")).into_owned();
+        assert!(!end.contains("* BAD"), "{end}");
+        assert!(end.lines().any(|line| line.starts_with("A3 OK")), "{end}");
     }
 
     #[test]

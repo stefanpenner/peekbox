@@ -317,9 +317,9 @@ fn padded_non_sync_literal_discards_the_body() {
     let plain_bad = plain.push(b"A1 SEARCH TEXT {5+}\r\n");
     assert!(padded_bad.len() < 8192, "{}", padded_bad.len());
     assert_eq!(padded_bad, plain_bad);
-    let next = text_of(&padded.push(b"helloA3 NOOP\r\n"));
+    let next = text_of(&padded.push(b"hello\r\nA3 NOOP\r\n"));
     assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
-    assert_eq!(next, text_of(&plain.push(b"helloA3 NOOP\r\n")));
+    assert_eq!(next, text_of(&plain.push(b"hello\r\nA3 NOOP\r\n")));
 
     let mut padded_append = session(two_mail_store());
     let mut plain_append = session(two_mail_store());
@@ -340,7 +340,7 @@ fn a_padded_literal_with_a_body_matches_the_plain_header() {
     assert_eq!(plain_out, padded_out);
     assert!(!plain_out.contains("TEXT BAD"), "{plain_out}");
     let next = text_of(&padded.push(b"helloA3 NOOP\r\n"));
-    must_contain(&next, "A3 OK");
+    assert!(!next.contains("A3 OK"), "{next}");
     assert!(!next.contains("helloA3"), "{next}");
 }
 
@@ -399,7 +399,45 @@ fn the_open_literal_is_the_last_header() {
     assert!(!first.contains("TEXT BAD"), "{first}");
     let next = cmd(&mut imap, "helloA3 FETCH 1 RFC822\r\n");
     assert!(!next.contains("helloA3"), "{next}");
-    must_contain(&next, "A3 ");
+    assert!(!next.contains("Body text"), "{next}");
+    assert!(!next.contains("A3 OK"), "{next}");
+}
+
+#[test]
+fn a_non_sync_tail_is_not_the_next_command() {
+    let mut fetch = session(two_mail_store());
+    cmd(&mut fetch, "A0 SELECT INBOX\r\n");
+    let hidden = cmd(&mut fetch, "A1 SEARCH TEXT {1+}\r\nXA2 FETCH 1 RFC822\r\n");
+    must_contain(&hidden, "A1 BAD");
+    assert!(!hidden.contains("Body text"), "{hidden}");
+    assert!(!hidden.contains("A2 OK"), "{hidden}");
+
+    let mut text = session(two_mail_store());
+    let bug = cmd(&mut text, "A1 SEARCH TEXT {5+}\r\nhello TEXT bug\r\n");
+    must_contain(&bug, "A1 BAD");
+    assert!(!bug.contains("TEXT BAD"), "{bug}");
+
+    let mut noop = session(two_mail_store());
+    let tail = cmd(&mut noop, "A1 SEARCH TEXT {5+}\r\nhelloA2 NOOP\r\n");
+    must_contain(&tail, "A1 BAD");
+    assert!(!tail.contains("A2 OK"), "{tail}");
+}
+
+#[test]
+fn a_later_crlf_closes_the_command() {
+    let mut whole = session(two_mail_store());
+    let _ = cmd(&mut whole, "A2 SEARCH TEXT {5+}\r\nhello");
+    let next = cmd(&mut whole, "\r\nA3 NOOP\r\n");
+    assert!(!next.contains("* BAD"), "{next}");
+    must_contain(&next, "A3 OK");
+
+    let mut parts = session(two_mail_store());
+    must_contain(&cmd(&mut parts, "A2 SEARCH TEXT {5+}\r\nhel"), "A2 BAD");
+    let mid = cmd(&mut parts, "lo");
+    assert!(!mid.contains("* BAD"), "{mid}");
+    let end = cmd(&mut parts, "\r\nA3 NOOP\r\n");
+    assert!(!end.contains("* BAD"), "{end}");
+    must_contain(&end, "A3 OK");
 }
 
 #[test]
