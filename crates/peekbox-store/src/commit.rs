@@ -318,11 +318,18 @@ pub(crate) fn head_then_put(
     size: u64,
     conflict: &'static str,
 ) -> Result<(), Error> {
-    match bucket.head(key)? {
-        Some(found) if found != size => Err(Error::conflict(conflict)),
-        Some(_) => Ok(()),
-        None => bucket.put(key, body, false),
+    if let Some(found) = bucket.head(key)? {
+        if found != size {
+            return Err(Error::conflict(conflict));
+        }
+        if let Some(old) = bucket.get(key)? {
+            if old.as_ref() != body {
+                return Err(Error::conflict("blob body differs"));
+            }
+            return Ok(());
+        }
     }
+    bucket.put(key, body, false)
 }
 
 fn stage_blobs(

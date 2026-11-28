@@ -984,6 +984,44 @@ mod tests {
     }
 
     #[test]
+    fn a_same_size_wrong_blob_is_a_conflict() {
+        let store = MemoryStore::new("");
+        let hash = key::sha256_hex(b"hello");
+        let key = key::blob_key("", &hash);
+        store.plant(&key, b"XXXXX");
+        let err = store.put_blob(b"hello").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert_eq!(err.detail(), "blob body differs");
+        assert_eq!(store.get_blob(&hash).unwrap().unwrap(), b"XXXXX");
+
+        let other = key::sha256_hex(b"world");
+        store.plant(&key::blob_key("", &other), b"xxxx");
+        let err = store.put_blob(b"world").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert_eq!(err.detail(), "blob size differs");
+        assert_eq!(store.get_blob(&other).unwrap().unwrap(), b"xxxx");
+
+        let fresh = store.put_blob(b"fresh").unwrap();
+        assert_eq!(fresh, key::sha256_hex(b"fresh"));
+        assert_eq!(store.get_blob(&fresh).unwrap().unwrap(), b"fresh");
+    }
+
+    #[test]
+    fn a_lost_blob_put_resolves_when_the_same_body_is_put_again() {
+        let store = MemoryStore::new("");
+        store.drop_next_put();
+        let err = store.put_blob(b"hello").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert_eq!(store.resolved_drops(), 0);
+        let hash = key::sha256_hex(b"hello");
+        assert_eq!(store.get_blob(&hash).unwrap().unwrap(), b"hello");
+        assert_eq!(store.resolved_drops(), 0);
+        assert_eq!(store.put_blob(b"hello").unwrap(), hash);
+        assert_eq!(store.resolved_drops(), 1);
+        assert_eq!(store.get_blob(&hash).unwrap().unwrap(), b"hello");
+    }
+
+    #[test]
     fn pointer_loss_and_lock_and_size_do_not_break_the_rules() {
         let store = MemoryStore::new("");
         store.set_policy(wide_policy()).unwrap();
