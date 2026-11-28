@@ -527,6 +527,86 @@ fn the_session_pins_the_mailbox_and_idle_ends_at_max_pin_secs() {
 }
 
 #[test]
+fn flags_fetch_skips_a_failed_blob_and_body_fetch_does_not() {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let mut imap = Session::authenticated(
+        BlobStore::fail(two_mail_store(), Arc::clone(&gets)),
+        one_account(),
+    );
+    must_contain(&line(&mut imap, "A1 SELECT INBOX\r\n"), "[READ-ONLY]");
+    let before = gets.load(Ordering::SeqCst);
+    let flags = line(&mut imap, "A2 FETCH 1 (FLAGS UID INTERNALDATE)\r\n");
+    must_contain(&flags, "FLAGS");
+    must_contain(&flags, "UID");
+    must_contain(&flags, "INTERNALDATE");
+    must_contain(&flags, "A2 OK");
+    assert!(!flags.contains("NO store"), "{flags}");
+    assert_eq!(gets.load(Ordering::SeqCst), before, "{flags}");
+    let body = line(&mut imap, "A3 FETCH 1 BODY[]\r\n");
+    must_contain(&body, "A3 NO");
+    must_contain(&body, "store");
+    assert!(
+        gets.load(Ordering::SeqCst) > before,
+        "body fetch did not read the blob"
+    );
+}
+
+#[test]
+fn a_good_blob_still_returns_body_header_and_rfc822() {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let mut imap = Session::authenticated(
+        BlobStore::count(two_mail_store(), Arc::clone(&gets)),
+        one_account(),
+    );
+    line(&mut imap, "A1 SELECT INBOX\r\n");
+    let flags = line(&mut imap, "A2 FETCH 1 FLAGS\r\n");
+    must_contain(&flags, "A2 OK");
+    assert_eq!(gets.load(Ordering::SeqCst), 0, "{flags}");
+    let size = line(&mut imap, "A3 FETCH 1 RFC822.SIZE\r\n");
+    must_contain(&size, "RFC822.SIZE");
+    must_contain(&size, "A3 OK");
+    assert_eq!(gets.load(Ordering::SeqCst), 0, "{size}");
+    for (tag, command, needle) in [
+        ("A4", "BODY[]", "Body text"),
+        ("A5", "BODYSTRUCTURE", "TEXT"),
+        ("A6", "RFC822", "Body text"),
+        ("A7", "RFC822.HEADER", "Subject"),
+    ] {
+        let before = gets.load(Ordering::SeqCst);
+        let reply = line(&mut imap, &format!("{tag} FETCH 1 {command}\r\n"));
+        must_contain(&reply, needle);
+        must_contain(&reply, &format!("{tag} OK"));
+        assert!(
+            gets.load(Ordering::SeqCst) > before,
+            "{command} did not read the blob: {reply}"
+        );
+    }
+}
+
+#[test]
+fn flag_search_skips_the_blob_and_text_search_reads_it() {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let mut imap = Session::authenticated(
+        BlobStore::count(two_mail_store(), Arc::clone(&gets)),
+        one_account(),
+    );
+    line(&mut imap, "A1 SELECT INBOX\r\n");
+    let unseen = line(&mut imap, "A2 SEARCH UNSEEN\r\n");
+    assert_search(&unseen, "1");
+    assert_eq!(gets.load(Ordering::SeqCst), 0, "{unseen}");
+    let seen = line(&mut imap, "A3 SEARCH SEEN\r\n");
+    assert_search(&seen, "2");
+    assert_eq!(gets.load(Ordering::SeqCst), 0, "{seen}");
+    let text = line(&mut imap, "A4 SEARCH TEXT Body\r\n");
+    assert_search(&text, "1");
+    must_contain(&text, "A4 OK");
+    assert!(
+        gets.load(Ordering::SeqCst) > 0,
+        "text search did not read the blob: {text}"
+    );
+}
+
+#[test]
 fn a_store_error_during_idle_is_visible() {
     let fail = Arc::new(AtomicBool::new(false));
     let mut imap = Session::authenticated(
@@ -603,6 +683,56 @@ impl ReadStore for FaultStore {
     }
 
     fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.get_blob(hash)
+    }
+
+    fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, Error> {
+        self.inner.load_mailbox_list(account)
+    }
+}
+
+struct BlobStore {
+    inner: MemoryStore,
+    gets: Arc<AtomicUsize>,
+    fail_get: bool,
+}
+
+impl BlobStore {
+    fn count(inner: MemoryStore, gets: Arc<AtomicUsize>) -> Self {
+        Self {
+            inner,
+            gets,
+            fail_get: false,
+        }
+    }
+
+    fn fail(inner: MemoryStore, gets: Arc<AtomicUsize>) -> Self {
+        Self {
+            inner,
+            gets,
+            fail_get: true,
+        }
+    }
+}
+
+impl ReadStore for BlobStore {
+    fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+        self.inner.list_manifests(account, mailbox)
+    }
+
+    fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.load_manifest(key)
+    }
+
+    fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+        self.inner.head_blob(hash)
+    }
+
+    fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
+        if self.fail_get {
+            return Err(Error::io("blob"));
+        }
         self.inner.get_blob(hash)
     }
 

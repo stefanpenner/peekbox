@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 use imap_codec::imap_types::command::{Command, CommandBody};
 use imap_codec::imap_types::core::{Charset, IString, NString, QuotedChar, Tag};
 use imap_codec::imap_types::extensions::namespace::Namespace;
+use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName};
 use imap_codec::imap_types::flag::{Flag, FlagNameAttribute};
 use imap_codec::imap_types::mailbox::{ListMailbox, Mailbox};
 use imap_codec::imap_types::response::{Code, Data};
+use imap_codec::imap_types::search::SearchKey;
 use imap_codec::imap_types::status::{StatusDataItem, StatusDataItemName};
 use peekbox_store::view::VisibleView;
-use peekbox_store::ReadStore;
+use peekbox_store::{Error, ErrorKind, ReadStore};
 
 use super::{Phase, Selected, Session};
 use crate::fetch;
@@ -90,9 +92,9 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn noop(&mut self, tag: &Tag<'_>) -> Vec<u8> {
-        match self.exists_result() {
+        match self.exists_bytes() {
             Ok(bytes) => finish(tag, bytes, "noop"),
-            Err(()) => wire::no(tag, None, "store"),
+            Err(err) => no_store(tag, &err),
         }
     }
 
@@ -116,8 +118,9 @@ impl<S: ReadStore> Session<S> {
         let Some(hit) = names::find(&boxes, &asked) else {
             return wire::no(tag, None, "no mailbox");
         };
-        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id, None) else {
-            return wire::no(tag, None, "store");
+        let view = match mail::load_view(&self.store, &hit.account, &hit.id, None) {
+            Ok(view) => view,
+            Err(err) => return no_store(tag, &err),
         };
         let count = mail::count_u32(view.entries.len());
         let pin = view
@@ -239,8 +242,9 @@ impl<S: ReadStore> Session<S> {
             return wire::no(tag, None, "no mailbox");
         };
         let pin = self.pin_of(&hit.account, &hit.id);
-        let Ok(view) = mail::load_view(&self.store, &hit.account, &hit.id, pin.as_ref()) else {
-            return wire::no(tag, None, "store");
+        let view = match mail::load_view(&self.store, &hit.account, &hit.id, pin.as_ref()) {
+            Ok(view) => view,
+            Err(err) => return no_store(tag, &err),
         };
         let Ok(wire_box) = Mailbox::try_from(hit.wire.clone()) else {
             return wire::bad(tag, "status");
@@ -266,13 +270,15 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = &self.selected else {
             return wire::bad(tag, "not selected");
         };
-        let Ok(mails) = mail::load_mails(
+        let mails = match mail::load_mails(
             &self.store,
             &selected.account,
             &selected.mailbox_id,
             Some(&selected.pin),
-        ) else {
-            return wire::no(tag, None, "store");
+            fetch_needs_blob(spec),
+        ) {
+            Ok(mails) => mails,
+            Err(err) => return no_store(tag, &err),
         };
         match fetch::fetch_lines(&mails, set, spec, uid) {
             Ok(lines) => finish(tag, lines, "fetch"),
@@ -297,13 +303,15 @@ impl<S: ReadStore> Session<S> {
         let Some(selected) = &self.selected else {
             return wire::bad(tag, "not selected");
         };
-        let Ok(mails) = mail::load_mails(
+        let mails = match mail::load_mails(
             &self.store,
             &selected.account,
             &selected.mailbox_id,
             Some(&selected.pin),
-        ) else {
-            return wire::no(tag, None, "store");
+            search_needs_blob(criteria),
+        ) {
+            Ok(mails) => mails,
+            Err(err) => return no_store(tag, &err),
         };
         finish(
             tag,
@@ -312,7 +320,7 @@ impl<S: ReadStore> Session<S> {
         )
     }
 
-    pub(super) fn exists_result(&mut self) -> Result<Vec<u8>, ()> {
+    fn exists_bytes(&mut self) -> Result<Vec<u8>, Error> {
         let Some(selected) = self.selected.clone() else {
             return Ok(Vec::new());
         };
@@ -328,6 +336,98 @@ impl<S: ReadStore> Session<S> {
         }
         self.last_exists = Some(count);
         Ok(wire::data_line(Data::Exists(count)))
+    }
+
+    // `poll_idle` matches this `Result`. The idle reply is built here, while `err` is in scope.
+    #[allow(clippy::unnecessary_wraps, reason = "poll_idle matches Err(())")]
+    pub(super) fn exists_result(&mut self) -> Result<Vec<u8>, ()> {
+        match self.exists_bytes() {
+            Ok(bytes) => Ok(bytes),
+            Err(err) => Ok(self.idle_reply(&err)),
+        }
+    }
+
+    fn idle_reply(&mut self, err: &Error) -> Vec<u8> {
+        let text = store_text(err);
+        let tag = self.idle_tag.take();
+        self.phase = Phase::Auth;
+        match tag {
+            Some(tag) => wire::no(&tag, None, text),
+            None => wire::untagged_no(text),
+        }
+    }
+}
+
+fn fetch_needs_blob(spec: &MacroOrMessageDataItemNames<'_>) -> bool {
+    match spec {
+        MacroOrMessageDataItemNames::Macro(mac) => mac.expand().iter().any(item_needs_blob),
+        MacroOrMessageDataItemNames::MessageDataItemNames(items) => {
+            items.iter().any(item_needs_blob)
+        }
+    }
+}
+
+fn item_needs_blob(name: &MessageDataItemName<'_>) -> bool {
+    match name {
+        MessageDataItemName::Flags
+        | MessageDataItemName::InternalDate
+        | MessageDataItemName::Rfc822Size
+        | MessageDataItemName::Uid => false,
+        MessageDataItemName::Body
+        | MessageDataItemName::BodyExt { .. }
+        | MessageDataItemName::BodyStructure
+        | MessageDataItemName::Envelope
+        | MessageDataItemName::Rfc822
+        | MessageDataItemName::Rfc822Header
+        | MessageDataItemName::Rfc822Text
+        | MessageDataItemName::Binary { .. }
+        | MessageDataItemName::BinarySize { .. } => true,
+    }
+}
+
+fn search_needs_blob(keys: &[SearchKey<'_>]) -> bool {
+    keys.iter().any(key_needs_blob)
+}
+
+fn key_needs_blob(key: &SearchKey<'_>) -> bool {
+    match key {
+        SearchKey::And(keys) => keys.as_ref().iter().any(key_needs_blob),
+        SearchKey::Not(inner) => key_needs_blob(inner),
+        SearchKey::Or(left, right) => key_needs_blob(left) || key_needs_blob(right),
+        SearchKey::Bcc(_)
+        | SearchKey::Body(_)
+        | SearchKey::Cc(_)
+        | SearchKey::From(_)
+        | SearchKey::Header(_, _)
+        | SearchKey::SentBefore(_)
+        | SearchKey::SentOn(_)
+        | SearchKey::SentSince(_)
+        | SearchKey::Subject(_)
+        | SearchKey::Text(_)
+        | SearchKey::To(_) => true,
+        SearchKey::All
+        | SearchKey::Answered
+        | SearchKey::Before(_)
+        | SearchKey::Deleted
+        | SearchKey::Draft
+        | SearchKey::Flagged
+        | SearchKey::Keyword(_)
+        | SearchKey::Larger(_)
+        | SearchKey::New
+        | SearchKey::Old
+        | SearchKey::On(_)
+        | SearchKey::Recent
+        | SearchKey::Seen
+        | SearchKey::SequenceSet(_)
+        | SearchKey::Since(_)
+        | SearchKey::Smaller(_)
+        | SearchKey::Uid(_)
+        | SearchKey::Unanswered
+        | SearchKey::Undeleted
+        | SearchKey::Undraft
+        | SearchKey::Unflagged
+        | SearchKey::Unkeyword(_)
+        | SearchKey::Unseen => false,
     }
 }
 
@@ -346,6 +446,29 @@ fn needs_auth(body: &CommandBody<'_>) -> bool {
 fn finish(tag: &Tag<'_>, mut bytes: Vec<u8>, text: &str) -> Vec<u8> {
     bytes.extend(wire::ok(tag, None, text));
     bytes
+}
+
+fn no_store(tag: &Tag<'_>, err: &Error) -> Vec<u8> {
+    wire::no(tag, None, store_text(err))
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEEN_STORE_KIND: std::cell::Cell<Option<ErrorKind>> = const { std::cell::Cell::new(None) };
+}
+
+fn store_text(err: &Error) -> &'static str {
+    #[cfg(test)]
+    SEEN_STORE_KIND.with(|seen| seen.set(Some(err.kind())));
+    match err.kind() {
+        ErrorKind::Invalid
+        | ErrorKind::UidCollision
+        | ErrorKind::Missing
+        | ErrorKind::Conflict
+        | ErrorKind::LockBusy
+        | ErrorKind::Shrunk
+        | ErrorKind::Io => "store",
+    }
 }
 
 fn select_bytes(tag: &Tag<'_>, view: &VisibleView, count: u32) -> Vec<u8> {
@@ -508,4 +631,241 @@ fn namespace_reply(tag: &Tag<'_>) -> Vec<u8> {
 
 fn charset_ok(charset: Option<&Charset<'_>>) -> bool {
     charset.is_none_or(|charset| charset.as_ref().eq_ignore_ascii_case("utf-8"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use peekbox_store::{
+        CommitStore, Error, ErrorKind, JmapState, MailIn, MailboxList, MailboxRole, MailboxRow,
+        MemoryStore, Policy, ReadStore,
+    };
+
+    use super::SEEN_STORE_KIND;
+    use crate::Session;
+
+    fn push<S: ReadStore>(session: &mut Session<S>, text: &str) -> String {
+        String::from_utf8(session.push(text.as_bytes())).expect("utf8")
+    }
+
+    fn take_kind() -> Option<ErrorKind> {
+        SEEN_STORE_KIND.with(|seen| seen.replace(None))
+    }
+
+    struct KindStore {
+        err: Error,
+    }
+
+    impl KindStore {
+        fn new(err: Error) -> Self {
+            Self { err }
+        }
+    }
+
+    impl ReadStore for KindStore {
+        fn list_manifests(&self, _account: &str, _mailbox: &str) -> Result<Vec<String>, Error> {
+            Err(self.err.clone())
+        }
+
+        fn load_manifest(&self, _key: &str) -> Result<Option<Vec<u8>>, Error> {
+            Err(self.err.clone())
+        }
+
+        fn head_blob(&self, _hash: &str) -> Result<Option<u64>, Error> {
+            Err(self.err.clone())
+        }
+
+        fn get_blob(&self, _hash: &str) -> Result<Option<Vec<u8>>, Error> {
+            Err(self.err.clone())
+        }
+
+        fn load_mailbox_list(&self, _account: &str) -> Result<MailboxList, Error> {
+            Ok(MailboxList {
+                seq: 1,
+                fork: false,
+                rows: vec![MailboxRow {
+                    id: "inbox".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+            })
+        }
+    }
+
+    struct Gate {
+        inner: MemoryStore,
+        fail_list: Arc<AtomicBool>,
+        fail_blob: Arc<AtomicBool>,
+    }
+
+    impl Gate {
+        fn new(inner: MemoryStore, fail_list: Arc<AtomicBool>, fail_blob: Arc<AtomicBool>) -> Self {
+            Self {
+                inner,
+                fail_list,
+                fail_blob,
+            }
+        }
+    }
+
+    impl ReadStore for Gate {
+        fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+            if self.fail_list.load(Ordering::SeqCst) {
+                return Err(Error::io("down"));
+            }
+            self.inner.list_manifests(account, mailbox)
+        }
+
+        fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.inner.load_manifest(key)
+        }
+
+        fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+            self.inner.head_blob(hash)
+        }
+
+        fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+            if self.fail_blob.load(Ordering::SeqCst) {
+                return Err(Error::conflict("blob"));
+            }
+            self.inner.get_blob(hash)
+        }
+
+        fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, Error> {
+            self.inner.load_mailbox_list(account)
+        }
+    }
+
+    fn mailbox() -> MemoryStore {
+        let store = MemoryStore::new("");
+        store
+            .set_policy(Policy {
+                compact_every_commits: 100,
+                compact_every_secs: u64::MAX / 4,
+                prune_interval_secs: u64::MAX / 4,
+                retention_secs: 100,
+                max_pin_secs: 10,
+            })
+            .expect("policy");
+        let list_state = JmapState::new("s0", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox_list(
+                "acct",
+                &[MailboxRow {
+                    id: "inbox".to_string(),
+                    name: "Inbox".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                }],
+                &list_state,
+            )
+            .expect("list");
+        let mail_state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[MailIn {
+                    jmap_id: "A".to_string(),
+                    flags: vec!["\\Seen".to_string()],
+                    internaldate: "2026-11-27T00:00:00Z".to_string(),
+                    body: b"Subject: Hi\r\n\r\nbody\r\n".to_vec(),
+                }],
+                &mail_state,
+            )
+            .expect("mail");
+        store
+    }
+
+    fn accounts() -> Vec<String> {
+        vec!["acct".to_string()]
+    }
+
+    #[test]
+    fn select_keeps_the_store_kind_until_the_reply() {
+        let _ = take_kind();
+        let reply = push(
+            &mut Session::authenticated(KindStore::new(Error::io("down")), accounts()),
+            "A1 SELECT INBOX\r\n",
+        );
+        assert!(reply.contains("A1 NO"), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("down"), "{reply}");
+        assert_eq!(take_kind(), Some(ErrorKind::Io));
+    }
+
+    #[test]
+    fn a_missing_manifest_keeps_that_kind_until_the_reply() {
+        let _ = take_kind();
+        let reply = push(
+            &mut Session::authenticated(KindStore::new(Error::missing("manifest")), accounts()),
+            "A1 SELECT INBOX\r\n",
+        );
+        assert!(reply.contains("A1 NO"), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("manifest"), "{reply}");
+        assert_eq!(take_kind(), Some(ErrorKind::Missing));
+    }
+
+    #[test]
+    fn body_fetch_keeps_the_blob_error_kind_until_the_reply() {
+        let _ = take_kind();
+        let fail_blob = Arc::new(AtomicBool::new(false));
+        let mut imap = Session::authenticated(
+            Gate::new(
+                mailbox(),
+                Arc::new(AtomicBool::new(false)),
+                Arc::clone(&fail_blob),
+            ),
+            accounts(),
+        );
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert_eq!(take_kind(), None);
+        fail_blob.store(true, Ordering::SeqCst);
+        let flags = push(&mut imap, "A2 FETCH 1 FLAGS\r\n");
+        assert!(flags.contains("A2 OK"), "{flags}");
+        assert!(flags.contains("\\Seen"), "{flags}");
+        assert_eq!(take_kind(), None);
+        let body = push(&mut imap, "A3 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("A3 NO"), "{body}");
+        assert!(body.contains("store"), "{body}");
+        assert!(!body.contains("blob"), "{body}");
+        assert_eq!(take_kind(), Some(ErrorKind::Conflict));
+    }
+
+    #[test]
+    fn idle_keeps_the_store_kind_until_the_reply() {
+        let _ = take_kind();
+        let fail_list = Arc::new(AtomicBool::new(false));
+        let mut imap = Session::authenticated(
+            Gate::new(
+                mailbox(),
+                Arc::clone(&fail_list),
+                Arc::new(AtomicBool::new(false)),
+            ),
+            accounts(),
+        );
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert_eq!(take_kind(), None);
+        let idle = push(&mut imap, "A2 IDLE\r\n");
+        assert!(idle.contains("idling"), "{idle}");
+        fail_list.store(true, Ordering::SeqCst);
+        let poll = String::from_utf8(imap.poll_idle()).expect("utf8");
+        assert!(poll.contains("A2 NO"), "{poll}");
+        assert!(poll.contains("store"), "{poll}");
+        assert!(!poll.contains("down"), "{poll}");
+        assert_eq!(take_kind(), Some(ErrorKind::Io));
+    }
+
+    #[test]
+    fn store_text_reads_the_kind_and_keeps_the_error() {
+        let _ = take_kind();
+        let err = Error::shrunk();
+        assert_eq!(super::store_text(&err), "store");
+        assert_eq!(err.kind(), ErrorKind::Shrunk);
+        assert_eq!(take_kind(), Some(ErrorKind::Shrunk));
+    }
 }

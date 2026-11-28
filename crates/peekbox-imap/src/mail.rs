@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use peekbox_store::view::VisibleView;
-use peekbox_store::{read_mailbox, Entry, ReadStore};
+use peekbox_store::{read_mailbox, Entry, Error, ReadStore};
 
 pub(crate) struct Mail {
     pub seq: u32,
@@ -19,8 +19,8 @@ pub(crate) fn load_view<S: ReadStore + ?Sized>(
     account: &str,
     mailbox: &str,
     pin: Option<&BTreeSet<String>>,
-) -> Result<VisibleView, ()> {
-    read_mailbox(store, account, mailbox, pin).map_err(|_| ())
+) -> Result<VisibleView, Error> {
+    read_mailbox(store, account, mailbox, pin)
 }
 
 pub(crate) fn load_mails<S: ReadStore + ?Sized>(
@@ -28,11 +28,12 @@ pub(crate) fn load_mails<S: ReadStore + ?Sized>(
     account: &str,
     mailbox: &str,
     pin: Option<&BTreeSet<String>>,
-) -> Result<Vec<Mail>, ()> {
+    read_blobs: bool,
+) -> Result<Vec<Mail>, Error> {
     let view = load_view(store, account, mailbox, pin)?;
     let mut mails = Vec::with_capacity(view.entries.len());
     for (index, entry) in view.entries.iter().enumerate() {
-        mails.push(mail_from(store, index, entry)?);
+        mails.push(mail_from(store, index, entry, read_blobs)?);
     }
     Ok(mails)
 }
@@ -50,11 +51,23 @@ pub(crate) fn count_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-fn mail_from<S: ReadStore + ?Sized>(store: &S, index: usize, entry: &Entry) -> Result<Mail, ()> {
-    let Some(raw) = store.get_blob(&entry.blob).map_err(|_| ())? else {
-        return Err(());
+fn mail_from<S: ReadStore + ?Sized>(
+    store: &S,
+    index: usize,
+    entry: &Entry,
+    read_blobs: bool,
+) -> Result<Mail, Error> {
+    let raw = if read_blobs {
+        let Some(raw) = store.get_blob(&entry.blob)? else {
+            return Err(Error::missing("blob"));
+        };
+        raw
+    } else {
+        Vec::new()
     };
-    let seq = count_u32(index).checked_add(1).ok_or(())?;
+    let seq = count_u32(index)
+        .checked_add(1)
+        .ok_or_else(|| Error::invalid("seq"))?;
     Ok(Mail {
         seq,
         uid: entry.uid,
