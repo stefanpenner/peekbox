@@ -62,6 +62,62 @@ async fn login_select_fetch_and_reject_write() {
 }
 
 #[tokio::test]
+async fn client_reads_one_message() {
+    let boot = boot(
+        local_directory("http://127.0.0.1:9/introspect"),
+        30,
+        86_400,
+        false,
+    )
+    .await;
+    let mut io = tls_connect(boot.bound.tls_addr(), Arc::clone(&boot.client)).await;
+    let _greeting = read_until(&mut io, "\r\n").await;
+    let script = format!(
+        "A1 CAPABILITY\r\n\
+         A2 LOGIN ada \"{}\"\r\n\
+         A3 LIST \"\" \"*\"\r\n\
+         A4 SELECT INBOX\r\n\
+         A5 FETCH 1 (FLAGS UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM DATE)])\r\n\
+         A6 UID SEARCH ALL\r\n\
+         A7 IDLE\r\n\
+         DONE\r\n",
+        boot.password
+    );
+    write_all(&mut io, &script).await;
+    let text = read_until(&mut io, "A7 OK").await;
+    let mut from = 0;
+    for tag in [
+        "A1 OK", "A2 OK", "A3 OK", "A4 OK", "A5 OK", "A6 OK", "A7 OK",
+    ] {
+        let at = text[from..].find(tag).unwrap_or(usize::MAX);
+        assert!(at < usize::MAX, "{text}");
+        from += at + tag.len();
+    }
+    let listed = text
+        .lines()
+        .any(|line| line.contains("LIST") && line.contains("INBOX"));
+    assert!(listed, "{text}");
+    assert_ne!(boot.uid, 1);
+    let fetch = text
+        .lines()
+        .find(|line| line.contains("FETCH"))
+        .unwrap_or("");
+    assert!(fetch.contains(&format!("UID {}", boot.uid)), "{text}");
+    assert!(!fetch.contains("\\Seen"), "{fetch}");
+    let search = tagged_line(&text, "* SEARCH");
+    assert!(
+        search
+            .split_whitespace()
+            .any(|word| word == boot.uid.to_string()),
+        "{text}"
+    );
+    let idle_at = text.find("+ idling").unwrap_or(usize::MAX);
+    let end_at = text.find("A7 OK").unwrap_or(0);
+    assert!(idle_at < end_at, "{text}");
+    assert!(!text.contains(&boot.password), "{text}");
+}
+
+#[tokio::test]
 async fn bad_user_and_bad_password_match() {
     let boot = boot(
         local_directory("http://127.0.0.1:9/introspect"),
