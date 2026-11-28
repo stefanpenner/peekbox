@@ -2,11 +2,11 @@
 
 Branch: server
 Base: aacfd41
-Series tip: d7decdbbad9f03771501849f17d248fefdbe1e05
+Series tip: 53723a81c10f1359cd5dd4bfe837d759a5776c6d
 This file is the branch tip commit. Its parent is the series tip.
 
 Test command: cargo test --manifest-path crates/peekbox/Cargo.toml --all-targets
-Pass count: 12
+Pass count: 13
 
 Clippy command: cargo clippy --manifest-path crates/peekbox/Cargo.toml --all-targets -- -D warnings -W clippy::pedantic
 Clippy result: clean
@@ -24,6 +24,7 @@ Fail marks: none
 | http.rs | gold | gold | — | GET /metrics |
 | config.rs | gold | gold | gold | auth text stays in Directory |
 | main.rs | gold | gold | gold | read config, then serve |
+| store.rs | gold | gold | — | one Garage sample per call. The list reads the admin object |
 
 Spine: accept a socket, check auth, then run one read-only session.
 
@@ -48,7 +49,9 @@ L3       dispatch core
 ```
 
 The binary uses ReadStore only. It does not commit or delete.
-The wire uid is the synth uid. A write returns NO [READ-ONLY] read-only.
+The wire uid is the synth uid. The A4 line contains NO [READ-ONLY] read-only.
+A store call records peekbox_garage_request_duration_seconds.
+A mailbox list sets peekbox_manifest_count and peekbox_manifest_last_prune_timestamp_seconds.
 Default TLS is [::]:993. Metrics listen on 127.0.0.1:9090 at /metrics.
 IDLE ends at max_pin_secs. The default is 86400.
 S3Store calls block_on, so each store call runs on one bare thread.
