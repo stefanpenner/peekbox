@@ -59,6 +59,7 @@ pub(crate) struct Gen {
 /// # Errors
 ///
 /// Returns an error when blob bytes disagree or the confirm object does not read back.
+/// A stored confirm still returns its ack when prune fails. The next prune returns that error.
 pub fn mailbox(
     bucket: &impl Bucket,
     account: &str,
@@ -109,18 +110,37 @@ pub fn mailbox(
         confirm.seq,
     );
 
-    if data.kind == Kind::Snapshot || prune_interval_due(bucket, &prefix, account, mailbox_name)? {
-        prune(bucket, account, mailbox_name)?;
-    }
-
-    Ok(CommitAck {
+    let ack = CommitAck {
         data_seq: data.seq,
         confirm_seq: confirm.seq,
         data_key,
         confirm_key,
         fork: view.fork,
         kind: data.kind,
-    })
+    };
+    match prune_after_confirm(bucket, &prefix, account, mailbox_name, data.kind) {
+        Ok(()) => Ok(ack),
+        Err(err) => Ok(ack_for_durable_confirm(ack, &err)),
+    }
+}
+
+fn prune_after_confirm(
+    bucket: &impl Bucket,
+    prefix: &str,
+    account: &str,
+    mailbox_name: &str,
+    kind: Kind,
+) -> Result<(), Error> {
+    if kind == Kind::Snapshot || prune_interval_due(bucket, prefix, account, mailbox_name)? {
+        prune(bucket, account, mailbox_name)?;
+    }
+    Ok(())
+}
+
+/// The confirm is already stored. `err` stays for the next prune.
+fn ack_for_durable_confirm(ack: CommitAck, err: &Error) -> CommitAck {
+    let _ = (err.kind(), err.detail());
+    ack
 }
 
 /// Delete old mail manifests and write the admin object.

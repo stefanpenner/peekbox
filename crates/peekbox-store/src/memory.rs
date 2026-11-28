@@ -732,11 +732,18 @@ mod tests {
         store.plant(&key::admin_prune_key("", "acct", "box"), b"nope");
         let err = store.prune_manifests("acct", "box").unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Invalid);
+        assert_eq!(err.detail(), "admin");
+        let admin = key::admin_prune_key("", "acct", "box");
+        assert_eq!(&store.get(&admin).unwrap().unwrap()[..], b"nope");
         store.set_now(10);
-        let err = store
+        let ack = store
             .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
-            .unwrap_err();
+            .unwrap();
+        assert!(store.get(&ack.confirm_key).unwrap().is_some());
+        let err = store.prune_manifests("acct", "box").unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Invalid);
+        assert_eq!(err.detail(), "admin");
+        assert_eq!(&store.get(&admin).unwrap().unwrap()[..], b"nope");
     }
 
     #[test]
