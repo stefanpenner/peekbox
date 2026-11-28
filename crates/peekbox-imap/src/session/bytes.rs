@@ -48,14 +48,13 @@ pub enum LiteralReject {
 
 impl<S: ReadStore> Session<S> {
     pub(super) fn step(&mut self) -> Step {
-        if self.drain_discard() {
-            return Step::Need;
-        }
+        let waiting = self.drain_discard();
         if self.buffer.len() > MAX_LINE {
             self.buffer.clear();
+            self.discard = 0;
             return Step::Out(wire::untagged_bad("line too long"));
         }
-        if self.buffer.is_empty() {
+        if waiting || self.buffer.is_empty() {
             return Step::Need;
         }
         let buffer = std::mem::take(&mut self.buffer);

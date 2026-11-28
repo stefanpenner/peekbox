@@ -453,6 +453,17 @@ fn a_later_literal_header_stays_in_the_command() {
 }
 
 #[test]
+fn a_tail_past_the_line_limit_is_too_long() {
+    let mut imap = session(two_mail_store());
+    must_contain(&cmd(&mut imap, "A1 SEARCH TEXT {1+}\r\nZ"), "A1 BAD");
+    let too_long = text_of(&imap.push(&vec![b'x'; 1024 * 1024 + 1]));
+    must_contain(&too_long, "line too long");
+    let next = cmd(&mut imap, "A3 NOOP\r\n");
+    assert!(!next.contains("line too long"), "{next}");
+    must_contain(&next, "A3 OK");
+}
+
+#[test]
 fn a_rejected_non_sync_body_drops_the_command_crlf() {
     let mut imap = session(two_mail_store());
     let bad = cmd(&mut imap, "A2 SEARCH TEXT {5+}\r\n");
