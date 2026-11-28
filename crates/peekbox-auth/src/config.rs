@@ -182,7 +182,10 @@ fn name_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME && !name.contains('\0')
 }
 
-fn url_ok(url: &str) -> bool {
+/// `true` when the text is at most 2048 bytes, has no whitespace, and is http or https.
+/// The host must be present and must not contain `@`.
+#[must_use]
+pub fn url_ok(url: &str) -> bool {
     if url.len() > MAX_URL || url.chars().any(char::is_whitespace) {
         return false;
     }

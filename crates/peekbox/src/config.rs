@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use peekbox_auth::Directory;
+use peekbox_auth::{url_ok, Directory};
 use peekbox_store::S3Config;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -16,7 +16,6 @@ const DEFAULT_LISTEN: &str = "[::]:993";
 const DEFAULT_METRICS: &str = "127.0.0.1:9090";
 const DEFAULT_POLL: u64 = 30;
 const DEFAULT_PIN: u64 = 86_400;
-const MAX_URL: usize = 2048;
 
 /// Listener addresses, pin limits, and the auth directory.
 #[derive(Clone, Debug)]
@@ -221,7 +220,7 @@ impl StoreConfig {
             || raw.access_key.is_empty()
             || raw.secret_key.is_empty()
             || raw.state_dir.is_empty()
-            || !endpoint_ok(&raw.endpoint)
+            || !url_ok(&raw.endpoint)
         {
             let mut secret = raw.secret_key;
             secret.zeroize();
@@ -314,20 +313,6 @@ fn auth_text(raw: &RawConfig) -> Result<String, Error> {
 
 fn parse_addr(text: &str) -> Result<SocketAddr, Error> {
     text.parse().map_err(|_| Error::config())
-}
-
-fn endpoint_ok(url: &str) -> bool {
-    if url.len() > MAX_URL || url.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    !host.is_empty() && !host.contains('@')
 }
 
 #[cfg(test)]

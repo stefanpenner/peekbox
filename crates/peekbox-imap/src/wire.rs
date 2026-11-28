@@ -58,7 +58,9 @@ pub(crate) fn data_line(data: Data<'_>) -> Vec<u8> {
     encode(&Response::Data(data))
 }
 
-pub(crate) fn reply_line(line: &[u8]) -> Vec<u8> {
+/// Reply to one command line that this server does not run.
+#[must_use]
+pub fn reply_line(line: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(line);
     let mut parts = text.split_whitespace();
     let Some(token) = parts.next() else {

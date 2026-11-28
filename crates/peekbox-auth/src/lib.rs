@@ -14,7 +14,7 @@ mod password;
 mod plain;
 mod secret;
 
-pub use config::{Directory, User};
+pub use config::{url_ok, Directory, User};
 pub use error::{Error, ErrorKind};
 pub use login::{login_username, LOGIN_PASSWORD_CHALLENGE, LOGIN_USER_CHALLENGE};
 

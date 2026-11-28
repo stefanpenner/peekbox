@@ -432,7 +432,10 @@ fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {
     Tag::try_from(buffer[..end].to_vec()).ok()
 }
 
-fn missed_literal(mut buffer: Vec<u8>) -> LiteralReject {
+/// Return the bytes after the first line.
+/// No newline means the caller still needs bytes.
+#[must_use]
+pub fn missed_literal(mut buffer: Vec<u8>) -> LiteralReject {
     let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
         return LiteralReject::Need { buffer, discard: 0 };
     };

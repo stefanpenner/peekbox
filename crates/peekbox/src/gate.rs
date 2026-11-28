@@ -11,7 +11,7 @@ use imap_codec::imap_types::secret::Secret;
 use imap_codec::{AuthenticateDataCodec, CommandCodec};
 use peekbox_auth::{login_username, Directory, User};
 use peekbox_imap::reject::is_write;
-use peekbox_imap::{id_reply, literal_reject, LiteralReject};
+use peekbox_imap::{id_reply, literal_reject, missed_literal, reply_line, LiteralReject};
 use zeroize::Zeroize;
 
 use crate::wire;
@@ -101,7 +101,7 @@ impl Gate {
     }
 
     pub(crate) fn greeting() -> Vec<u8> {
-        wire::greeting(false)
+        wire::greeting()
     }
 
     pub(crate) fn push(&mut self, input: &[u8]) -> Vec<u8> {
@@ -324,18 +324,25 @@ impl Gate {
         }
     }
 
-    fn miss_line(&mut self, mut buffer: Vec<u8>, tag: &str) -> Action {
-        let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
-            self.buffer = buffer;
-            return Action::Need;
-        };
-        buffer.drain(..=nl);
-        self.buffer = buffer;
-        self.notes.push(Note::Fail(Fail::Parse));
-        let Some(tag) = wire::owned_tag(tag) else {
-            return Action::Out(wire::untagged_bad("literal"));
-        };
-        Action::Out(wire::bad(&tag, "literal"))
+    fn miss_line(&mut self, buffer: Vec<u8>, tag: &str) -> Action {
+        match missed_literal(buffer) {
+            LiteralReject::Need { buffer, .. } => {
+                self.buffer = buffer;
+                Action::Need
+            }
+            LiteralReject::Bad { rest, .. } => {
+                self.buffer = rest;
+                self.notes.push(Note::Fail(Fail::Parse));
+                let Some(tag) = wire::owned_tag(tag) else {
+                    return Action::Out(wire::untagged_bad("literal"));
+                };
+                Action::Out(wire::bad(&tag, "literal"))
+            }
+            LiteralReject::Pass(rest) | LiteralReject::ReadOnly { rest, .. } => {
+                self.buffer = rest;
+                Action::Need
+            }
+        }
     }
 
     fn tag_text(buffer: &[u8]) -> Option<String> {
@@ -356,7 +363,7 @@ impl Gate {
         let line = buffer[..end].to_vec();
         self.buffer = buffer[nl + 1..].to_vec();
         self.notes.push(Note::Fail(Fail::Parse));
-        Action::Out(wire::reply_unknown(&line))
+        Action::Out(reply_line(&line))
     }
 
     fn dispatch(&mut self, command: &Command<'_>) -> Vec<u8> {
@@ -370,7 +377,7 @@ impl Gate {
             return wire::bad(&command.tag, "not authenticated");
         }
         match &command.body {
-            CommandBody::Capability => wire::capability(&command.tag, false),
+            CommandBody::Capability => wire::capability(&command.tag),
             CommandBody::Noop => wire::ok(&command.tag, None, "noop"),
             CommandBody::Logout => self.logout(&command.tag),
             CommandBody::Login { username, password } => {

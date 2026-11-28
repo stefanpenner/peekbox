@@ -7,18 +7,17 @@ use imap_codec::imap_types::core::Tag;
 use imap_codec::imap_types::response::Capability;
 use imap_codec::imap_types::response::{Code, Data, Greeting, Response, Status};
 use imap_codec::{GreetingCodec, ResponseCodec};
-use peekbox_imap::reject::is_write;
 
-pub(crate) fn greeting(plain: bool) -> Vec<u8> {
-    let code = Code::capability(caps(plain)).ok();
+pub(crate) fn greeting() -> Vec<u8> {
+    let code = Code::capability(caps()).ok();
     match Greeting::ok(code, "peekbox ready") {
         Ok(greeting) => GreetingCodec::new().encode(&greeting).dump(),
         Err(_) => b"* OK peekbox ready\r\n".to_vec(),
     }
 }
 
-pub(crate) fn capability(tag: &Tag<'_>, plain: bool) -> Vec<u8> {
-    match Data::capability(caps(plain)) {
+pub(crate) fn capability(tag: &Tag<'_>) -> Vec<u8> {
+    match Data::capability(caps()) {
         Ok(data) => {
             let mut out = encode(&Response::Data(data));
             out.extend(ok(tag, None, "capability"));
@@ -68,22 +67,6 @@ pub(crate) fn continue_text(text: &str) -> Vec<u8> {
     format!("+ {encoded}\r\n").into_bytes()
 }
 
-pub(crate) fn reply_unknown(line: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(line);
-    let mut parts = text.split_whitespace();
-    let Some(token) = parts.next() else {
-        return untagged_bad("command unknown");
-    };
-    let rest = parts.collect::<Vec<_>>().join(" ");
-    let Ok(tag) = Tag::try_from(token.to_string()) else {
-        return untagged_bad("command unknown");
-    };
-    if is_write(&rest) {
-        return no(&tag, Some(Code::ReadOnly), "read-only");
-    }
-    bad(&tag, "command unknown")
-}
-
 pub(crate) fn owned_tag(tag: &str) -> Option<Tag<'static>> {
     Tag::try_from(tag.to_string()).ok()
 }
@@ -99,16 +82,12 @@ fn encode(response: &Response<'_>) -> Vec<u8> {
     ResponseCodec::new().encode(response).dump()
 }
 
-fn caps(plain: bool) -> Vec<Capability<'static>> {
+fn caps() -> Vec<Capability<'static>> {
     let mut caps = authed_caps();
-    if plain {
-        caps.push(Capability::LoginDisabled);
-    } else {
-        caps.push(Capability::Auth(AuthMechanism::Plain));
-        caps.push(Capability::Auth(AuthMechanism::Login));
-        caps.push(Capability::Auth(AuthMechanism::OAuthBearer));
-        caps.push(Capability::Auth(AuthMechanism::XOAuth2));
-    }
+    caps.push(Capability::Auth(AuthMechanism::Plain));
+    caps.push(Capability::Auth(AuthMechanism::Login));
+    caps.push(Capability::Auth(AuthMechanism::OAuthBearer));
+    caps.push(Capability::Auth(AuthMechanism::XOAuth2));
     caps
 }
 
