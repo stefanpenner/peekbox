@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  crate:
+    name: ${{ matrix.crate }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - peekbox-auth
+          - peekbox-imap
+          - peekbox-metrics
+          - peekbox-store
+          - peekbox
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        working-directory: crates/${{ matrix.crate }}
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: crates/${{ matrix.crate }}
+        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
+      - name: Test
+        working-directory: crates/${{ matrix.crate }}
+        run: cargo test
