@@ -12,7 +12,7 @@ use crate::manifest::{JmapState, Kind, Manifest};
 use crate::merge::{merge, Incoming};
 use crate::policy::Policy;
 use crate::prune::{select_prune, PruneRecord};
-use crate::view::{read_chain, reader_keeps, RawManifest};
+use crate::view::{read_kept, reader_keeps};
 
 /// One message in a commit. The blob is the raw RFC 5322 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,9 +70,12 @@ pub fn mailbox(
     state.check()?;
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::manifest_prefix(&prefix, account, mailbox_name))?;
-    let Classified { raws, sizes, gens } =
-        classify(bucket, &prefix, account, mailbox_name, &listed)?;
-    let crate::view::ChainRead { view, tip } = read_chain(account, mailbox_name, &raws, &sizes)?;
+    let Classified {
+        manifests,
+        kept,
+        gens,
+    } = classify(bucket, &prefix, account, mailbox_name, &listed)?;
+    let crate::view::ChainRead { view, tip } = read_kept(take_kept(manifests, &kept))?;
 
     let changes = stage_blobs(bucket, &prefix, incoming)?;
     let mut prev = empty_prev(account, mailbox_name, &view);
@@ -151,23 +154,23 @@ fn ack_for_durable_confirm(ack: CommitAck, err: &Error) -> CommitAck {
 pub fn prune(bucket: &impl Bucket, account: &str, mailbox_name: &str) -> Result<u64, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::manifest_prefix(&prefix, account, mailbox_name))?;
-    let Classified { raws, gens, .. } = classify(bucket, &prefix, account, mailbox_name, &listed)?;
+    let Classified {
+        manifests, gens, ..
+    } = classify(bucket, &prefix, account, mailbox_name, &listed)?;
     let Some(snapshot) = newest_snapshot(&gens) else {
         write_admin(bucket, &prefix, account, mailbox_name, 0)?;
         return Ok(0);
     };
     let mut ids_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for raw in &raws {
-        if let Ok(manifest) = Manifest::parse(&raw.body) {
-            ids_by_key.insert(
-                raw.key.clone(),
-                manifest
-                    .entries
-                    .iter()
-                    .map(|entry| entry.jmap_id.clone())
-                    .collect(),
-            );
-        }
+    for (key, manifest) in manifests {
+        ids_by_key.insert(
+            key,
+            manifest
+                .entries
+                .into_iter()
+                .map(|entry| entry.jmap_id)
+                .collect(),
+        );
     }
     let retained_ids = ids_by_key
         .get(&snapshot.key)
@@ -382,9 +385,17 @@ fn stamp(data: &Manifest, state: &JmapState) -> Result<Manifest, Error> {
     })
 }
 
+struct Pending {
+    key: String,
+    written_unix: u64,
+    body: bytes::Bytes,
+    manifest: Manifest,
+}
+
+/// Parsed mail manifests. The caller keeps each manifest. `kept` is the reader set.
 struct Classified {
-    raws: Vec<RawManifest>,
-    sizes: BTreeMap<String, u64>,
+    manifests: Vec<(String, Manifest)>,
+    kept: Vec<usize>,
     gens: Vec<Gen>,
 }
 
@@ -395,24 +406,24 @@ fn classify(
     mailbox_name: &str,
     listed: &[Meta],
 ) -> Result<Classified, Error> {
-    let mut raws = Vec::new();
-    let mut parsed = Vec::new();
+    let mut pending = Vec::new();
     for meta in listed {
         let Some(body) = bucket.get(&meta.key)? else {
             continue;
         };
-        let manifest = Manifest::parse(&body).ok();
-        raws.push(RawManifest {
+        let Ok(manifest) = Manifest::parse(&body) else {
+            continue;
+        };
+        pending.push(Pending {
             key: meta.key.clone(),
-            body: body.to_vec(),
+            written_unix: meta.written_unix,
+            body,
+            manifest,
         });
-        if let Some(manifest) = manifest {
-            parsed.push((raws.len() - 1, meta.clone(), manifest));
-        }
     }
     let mut sizes = BTreeMap::new();
-    for (_index, _meta, manifest) in &parsed {
-        for entry in &manifest.entries {
+    for item in &pending {
+        for entry in &item.manifest.entries {
             if sizes.contains_key(&entry.blob) {
                 continue;
             }
@@ -421,33 +432,57 @@ fn classify(
             }
         }
     }
-    let complete: Vec<(Meta, Manifest)> = parsed
-        .into_iter()
-        .filter(|(index, meta, manifest)| {
-            reader_keeps(
-                account,
-                mailbox_name,
-                &meta.key,
-                &raws[*index].body,
-                manifest,
-                &sizes,
-            )
-        })
-        .map(|(_index, meta, manifest)| (meta, manifest))
-        .collect();
-    let gens = complete
+    let mut kept = Vec::new();
+    for (index, item) in pending.iter().enumerate() {
+        if reader_keeps(
+            account,
+            mailbox_name,
+            &item.key,
+            &item.body,
+            &item.manifest,
+            &sizes,
+        ) {
+            kept.push(index);
+        }
+    }
+    let gens = kept
         .iter()
-        .map(|(meta, manifest)| Gen {
-            key: meta.key.clone(),
-            seq: manifest.seq,
-            kind: manifest.kind,
-            written_unix: meta.written_unix,
-            confirmed: complete.iter().any(|(other_meta, other)| {
-                other_meta.key != meta.key && other.parent == manifest.seq
-            }),
+        .map(|&index| {
+            let item = &pending[index];
+            Gen {
+                key: item.key.clone(),
+                seq: item.manifest.seq,
+                kind: item.manifest.kind,
+                written_unix: item.written_unix,
+                confirmed: kept.iter().any(|&other| {
+                    pending[other].key != item.key
+                        && pending[other].manifest.parent == item.manifest.seq
+                }),
+            }
         })
         .collect();
-    Ok(Classified { raws, sizes, gens })
+    let manifests = pending
+        .into_iter()
+        .map(|item| (item.key, item.manifest))
+        .collect();
+    Ok(Classified {
+        manifests,
+        kept,
+        gens,
+    })
+}
+
+fn take_kept(manifests: Vec<(String, Manifest)>, kept: &[usize]) -> Vec<(String, Manifest)> {
+    let mut chosen = vec![false; manifests.len()];
+    for index in kept {
+        chosen[*index] = true;
+    }
+    manifests
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _item)| chosen[*index])
+        .map(|(_index, item)| item)
+        .collect()
 }
 
 #[derive(Deserialize)]

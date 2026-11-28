@@ -78,7 +78,30 @@ pub(crate) fn read_chain(
     raws: &[RawManifest],
     blob_sizes: &BTreeMap<String, u64>,
 ) -> Result<ChainRead, Error> {
-    let loaded = load(account, mailbox, raws, blob_sizes);
+    finish(&load(account, mailbox, raws, blob_sizes))
+}
+
+/// Build the chain from manifests the caller already parsed and kept.
+///
+/// The caller ran [`reader_keeps`]. This function does not parse the body.
+///
+/// # Errors
+///
+/// Returns `UidCollision` when a wire uid cannot be assigned.
+/// Returns invalid when `uidnext` would pass `u32::MAX`.
+pub(crate) fn read_kept(items: Vec<(String, Manifest)>) -> Result<ChainRead, Error> {
+    let loaded = items
+        .into_iter()
+        .map(|(key, manifest)| Loaded {
+            key,
+            manifest,
+            confirmed: false,
+        })
+        .collect();
+    finish(&mark_confirmed(loaded))
+}
+
+fn finish(loaded: &[Loaded]) -> Result<ChainRead, Error> {
     let links: Vec<Link<'_>> = loaded
         .iter()
         .enumerate()
@@ -90,7 +113,7 @@ pub(crate) fn read_chain(
             parent: item.manifest.parent,
         })
         .collect();
-    let start = newest_snapshot(&loaded).map(|id| Link {
+    let start = newest_snapshot(loaded).map(|id| Link {
         id,
         key: loaded[id].key.as_str(),
         seq: loaded[id].manifest.seq,
@@ -103,11 +126,11 @@ pub(crate) fn read_chain(
         .map(|id| loaded[*id].key.clone())
         .collect();
     let fork = scanned.fork
-        || shared_parent(&loaded)
-        || shared_confirm(&loaded)
-        || off_chain(&loaded, &chain)
-        || snapshot_omits_older(&loaded);
-    let entries = assign_uids(&loaded)?;
+        || shared_parent(loaded)
+        || shared_confirm(loaded)
+        || off_chain(loaded, &chain)
+        || snapshot_omits_older(loaded);
+    let entries = assign_uids(loaded)?;
     let tip_id = scanned
         .chain
         .last()
@@ -141,6 +164,10 @@ fn load(
         };
         parsed.push(item);
     }
+    mark_confirmed(parsed)
+}
+
+fn mark_confirmed(mut parsed: Vec<Loaded>) -> Vec<Loaded> {
     let confirmed_seq: BTreeSet<u64> = parsed
         .iter()
         .filter(|item| {
@@ -150,13 +177,10 @@ fn load(
         })
         .map(|item| item.manifest.seq)
         .collect();
+    for item in &mut parsed {
+        item.confirmed = confirmed_seq.contains(&item.manifest.seq);
+    }
     parsed
-        .into_iter()
-        .map(|mut item| {
-            item.confirmed = confirmed_seq.contains(&item.manifest.seq);
-            item
-        })
-        .collect()
 }
 
 /// A body the reader keeps. The key hash, the seq, and the account must match.
@@ -428,7 +452,7 @@ fn view_uidnext(tip: Option<&Loaded>, entries: &[Entry]) -> Result<u32, Error> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{visible_view, RawManifest, VisibleView};
+    use super::{read_chain, read_kept, reader_keeps, visible_view, RawManifest, VisibleView};
     use crate::key::{hash16, manifest_key};
     use crate::manifest::{Entry, Kind, Manifest};
     use crate::test_state::state;
@@ -845,5 +869,36 @@ mod tests {
         let got = view(&[raw(&snap), raw(&stamp), raw(&extra)]);
         assert!(got.fork);
         assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
+    }
+
+    #[test]
+    fn read_kept_matches_the_chain_from_the_same_bodies() {
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
+        let delta = manifest(
+            3,
+            1,
+            Kind::Delta,
+            None,
+            vec![entry(1, "A"), entry(2, "B")],
+            3,
+        );
+        let mut raws = vec![raw(&snap), raw(&stamp), raw(&delta)];
+        raws.push(RawManifest {
+            key: manifest_key("", "acct", "box", 9, "0123456789abcdef"),
+            body: b"{".to_vec(),
+        });
+        let from_body = read_chain("acct", "box", &raws, &sizes()).unwrap();
+        let kept = raws
+            .iter()
+            .filter_map(|item| {
+                let manifest = Manifest::parse(&item.body).ok()?;
+                reader_keeps("acct", "box", &item.key, &item.body, &manifest, &sizes())
+                    .then_some((item.key.clone(), manifest))
+            })
+            .collect();
+        let from_kept = read_kept(kept).unwrap();
+        assert_eq!(from_body.view, from_kept.view);
+        assert_eq!(from_body.tip, from_kept.tip);
     }
 }
