@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
+#[path = "../../src/session/command/tests/test_policy.rs"]
+mod test_policy;
+
 use peekbox_imap::Session;
-use peekbox_store::{CommitStore, JmapState, MailIn, MailboxRole, MailboxRow, MemoryStore, Policy};
+use peekbox_store::{CommitStore, JmapState, MailIn, MailboxRole, MailboxRow, MemoryStore};
 
 pub const DATE_A: &str = "2026-11-27T00:00:00Z";
 pub const DATE_B: &str = "2026-11-28T00:00:00Z";
@@ -11,15 +14,7 @@ pub const RAW_B: &[u8] = b"Subject: Other\r\n\r\nzzz\r\n";
 
 pub fn open_store() -> MemoryStore {
     let store = MemoryStore::new("");
-    store
-        .set_policy(Policy {
-            compact_every_commits: 100,
-            compact_every_secs: u64::MAX / 4,
-            prune_interval_secs: u64::MAX / 4,
-            retention_secs: 100,
-            max_pin_secs: 10,
-        })
-        .expect("policy");
+    store.set_policy(test_policy::policy()).expect("policy");
     store
 }
 

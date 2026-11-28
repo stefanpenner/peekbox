@@ -192,15 +192,6 @@ impl<S: ReadStore> Session<S> {
         wire::bye()
     }
 
-    pub(super) fn idle_store_error(&mut self) -> Vec<u8> {
-        let tag = self.idle_tag.take();
-        self.phase = Phase::Auth;
-        match tag {
-            Some(tag) => wire::no(&tag, None, "store"),
-            None => wire::untagged_no("store"),
-        }
-    }
-
     fn pin_of(&self, account: &str, mailbox: &str) -> Option<BTreeSet<String>> {
         let selected = self.selected.as_ref()?;
         (selected.account == account && selected.mailbox_id == mailbox)
@@ -349,12 +340,10 @@ impl<S: ReadStore> Session<S> {
         Ok(wire::data_line(Data::Exists(count)))
     }
 
-    // `poll_idle` matches this `Result`. The idle reply is built here, while `err` is in scope.
-    #[allow(clippy::unnecessary_wraps, reason = "poll_idle matches Err(())")]
-    pub(super) fn exists_result(&mut self) -> Result<Vec<u8>, ()> {
+    pub(super) fn exists_result(&mut self) -> Vec<u8> {
         match self.exists_bytes() {
-            Ok(bytes) => Ok(bytes),
-            Err(err) => Ok(self.idle_reply(&err)),
+            Ok(bytes) => bytes,
+            Err(err) => self.idle_reply(&err),
         }
     }
 
@@ -679,11 +668,13 @@ mod tests {
 
     use peekbox_store::{
         CommitStore, Error, ErrorKind, JmapState, MailIn, MailboxList, MailboxRole, MailboxRow,
-        MemoryStore, Policy, ReadStore,
+        MemoryStore, ReadStore,
     };
 
     use super::SEEN_STORE_KIND;
     use crate::Session;
+
+    mod test_policy;
 
     fn push<S: ReadStore>(session: &mut Session<S>, text: &str) -> String {
         String::from_utf8(session.push(text.as_bytes())).expect("utf8")
@@ -793,15 +784,7 @@ mod tests {
 
     fn mailbox() -> MemoryStore {
         let store = MemoryStore::new("");
-        store
-            .set_policy(Policy {
-                compact_every_commits: 100,
-                compact_every_secs: u64::MAX / 4,
-                prune_interval_secs: u64::MAX / 4,
-                retention_secs: 100,
-                max_pin_secs: 10,
-            })
-            .expect("policy");
+        store.set_policy(test_policy::policy()).expect("policy");
         let list_state = JmapState::new("s0", "m", "c", "a").expect("state");
         let _ = store
             .commit_mailbox_list(
@@ -974,15 +957,7 @@ mod tests {
 
     fn open_store() -> MemoryStore {
         let store = MemoryStore::new("");
-        store
-            .set_policy(Policy {
-                compact_every_commits: 100,
-                compact_every_secs: u64::MAX / 4,
-                prune_interval_secs: u64::MAX / 4,
-                retention_secs: 100,
-                max_pin_secs: 10,
-            })
-            .expect("policy");
+        store.set_policy(test_policy::policy()).expect("policy");
         store
     }
 

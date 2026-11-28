@@ -105,10 +105,7 @@ impl<S: ReadStore> Session<S> {
         if self.pin_expired() {
             return self.end_for_pin();
         }
-        match self.exists_result() {
-            Ok(bytes) => bytes,
-            Err(()) => self.idle_store_error(),
-        }
+        self.exists_result()
     }
 
     /// Report whether `LOGOUT` has completed.
