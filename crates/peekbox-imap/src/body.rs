@@ -71,6 +71,7 @@ pub(crate) fn section_bytes<'a>(
         None => Some(Cow::Borrowed(raw)),
         Some(Section::Text(part)) if part_ok(part.as_ref()) => Some(Cow::Borrowed(body_bytes(raw))),
         Some(Section::Part(part)) if part_one(part) => Some(Cow::Borrowed(body_bytes(raw))),
+        Some(Section::Mime(part)) if part_one(part) => Some(Cow::Owned(mime_fields(raw))),
         Some(
             section @ (Section::Header(part)
             | Section::HeaderFields(part, _)
@@ -196,6 +197,19 @@ fn header_block(raw: &[u8]) -> Vec<u8> {
     };
     let mut out = raw[..at].to_vec();
     out.extend_from_slice(b"\r\n\r\n");
+    out
+}
+
+fn mime_fields(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for field in fields(raw) {
+        if field.name.starts_with(b"content-") {
+            out.extend_from_slice(&field.raw);
+        }
+    }
+    if !out.is_empty() && split_at_blank(raw).is_some() {
+        out.extend_from_slice(b"\r\n");
+    }
     out
 }
 

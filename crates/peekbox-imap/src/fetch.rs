@@ -239,4 +239,18 @@ mod tests {
         assert!(header.contains("Subject: hi"), "{header}");
         assert!(!header.contains("NIL"), "{header}");
     }
+
+    #[test]
+    fn a_present_part_mime_is_the_content_header() {
+        let raw = b"Content-Type: text/plain\r\nSubject: hi\r\n\r\n";
+        let mime = fetch_body(raw, Section::Mime(part(1)));
+        assert!(!mime.contains("BODY[1.MIME] NIL"), "{mime}");
+        assert!(mime.contains("Content-Type: text/plain"), "{mime}");
+        assert!(!mime.contains("Subject"), "{mime}");
+        let bare = fetch_body(b"Subject: hi\r\n\r\n", Section::Mime(part(1)));
+        assert!(bare.contains("BODY[1.MIME] \"\""), "{bare}");
+        assert!(!bare.contains("BODY[1.MIME] NIL"), "{bare}");
+        let missing = fetch_body(raw, Section::Mime(part(2)));
+        assert!(missing.contains("BODY[2.MIME] NIL"), "{missing}");
+    }
 }
