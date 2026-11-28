@@ -47,6 +47,18 @@ pub enum LiteralReject {
 }
 
 impl<S: ReadStore> Session<S> {
+    /// Report whether the phase is Idle.
+    #[must_use]
+    pub fn idling(&self) -> bool {
+        matches!(self.phase, Phase::Idle)
+    }
+
+    /// The tag of the open `IDLE` command.
+    #[must_use]
+    pub fn idle_tag(&self) -> Option<&str> {
+        self.idle_tag.as_ref().map(Tag::inner)
+    }
+
     pub(super) fn step(&mut self) -> Step {
         let waiting = self.drain_discard();
         if self.buffer.len() > MAX_LINE {
@@ -180,11 +192,7 @@ impl<S: ReadStore> Session<S> {
                 self.buffer = buffer;
                 Step::Need
             }
-            Err(IdleDoneDecodeError::Failed) => {
-                self.phase = Phase::Auth;
-                self.idle_tag = None;
-                self.fail_line(buffer)
-            }
+            Err(IdleDoneDecodeError::Failed) => self.fail_line(buffer),
         }
     }
 
