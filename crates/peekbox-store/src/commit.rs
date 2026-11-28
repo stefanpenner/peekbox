@@ -8,11 +8,11 @@ use serde_json::{Map, Value};
 use crate::bucket::{Bucket, Meta};
 use crate::error::Error;
 use crate::key::{self, may_prune};
-use crate::manifest::{is_complete, JmapState, Kind, Manifest};
+use crate::manifest::{JmapState, Kind, Manifest};
 use crate::merge::{merge, Incoming};
 use crate::policy::Policy;
 use crate::prune::{select_prune, PruneRecord};
-use crate::view::{visible_view, RawManifest};
+use crate::view::{read_chain, reader_keeps, RawManifest};
 
 /// One message in a commit. The blob is the raw RFC 5322 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,13 +69,16 @@ pub fn mailbox(
     state.check()?;
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::manifest_prefix(&prefix, account, mailbox_name))?;
-    let Classified { raws, sizes, gens } = classify(bucket, &prefix, &listed)?;
-    let view = visible_view(account, mailbox_name, &raws, &sizes)?;
+    let Classified { raws, sizes, gens } =
+        classify(bucket, &prefix, account, mailbox_name, &listed)?;
+    let crate::view::ChainRead { view, tip } = read_chain(account, mailbox_name, &raws, &sizes)?;
 
     let changes = stage_blobs(bucket, &prefix, incoming)?;
     let mut prev = empty_prev(account, mailbox_name, &view);
-    prev.entries.clone_from(&view.entries);
-    prev.uidnext = view.uidnext.max(1);
+    if let Some(tip) = tip {
+        prev.entries = tip.entries;
+        prev.uidnext = tip.uidnext.max(1);
+    }
     let mut data = merge(&prev, &changes)?;
     data.v = 1;
     data.account = account.to_string();
@@ -128,7 +131,7 @@ pub fn mailbox(
 pub fn prune(bucket: &impl Bucket, account: &str, mailbox_name: &str) -> Result<u64, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::manifest_prefix(&prefix, account, mailbox_name))?;
-    let Classified { raws, gens, .. } = classify(bucket, &prefix, &listed)?;
+    let Classified { raws, gens, .. } = classify(bucket, &prefix, account, mailbox_name, &listed)?;
     let Some(snapshot) = newest_snapshot(&gens) else {
         write_admin(bucket, &prefix, account, mailbox_name, 0)?;
         return Ok(0);
@@ -355,7 +358,13 @@ struct Classified {
     gens: Vec<Gen>,
 }
 
-fn classify(bucket: &impl Bucket, prefix: &str, listed: &[Meta]) -> Result<Classified, Error> {
+fn classify(
+    bucket: &impl Bucket,
+    prefix: &str,
+    account: &str,
+    mailbox_name: &str,
+    listed: &[Meta],
+) -> Result<Classified, Error> {
     let mut raws = Vec::new();
     let mut parsed = Vec::new();
     for meta in listed {
@@ -367,11 +376,11 @@ fn classify(bucket: &impl Bucket, prefix: &str, listed: &[Meta]) -> Result<Class
             body: body.to_vec(),
         });
         if let Ok(manifest) = Manifest::parse(&body) {
-            parsed.push((meta.clone(), manifest));
+            parsed.push((meta.clone(), body.to_vec(), manifest));
         }
     }
     let mut sizes = BTreeMap::new();
-    for (_meta, manifest) in &parsed {
+    for (_meta, _body, manifest) in &parsed {
         for entry in &manifest.entries {
             if sizes.contains_key(&entry.blob) {
                 continue;
@@ -383,7 +392,10 @@ fn classify(bucket: &impl Bucket, prefix: &str, listed: &[Meta]) -> Result<Class
     }
     let complete: Vec<(Meta, Manifest)> = parsed
         .into_iter()
-        .filter(|(_meta, manifest)| is_complete(manifest, &sizes))
+        .filter(|(meta, body, manifest)| {
+            reader_keeps(account, mailbox_name, &meta.key, body, manifest, &sizes)
+        })
+        .map(|(meta, _body, manifest)| (meta, manifest))
         .collect();
     let gens = complete
         .iter()
@@ -448,4 +460,257 @@ fn write_admin(
     map.insert("v".to_string(), Value::from(1));
     let body = serde_json::to_vec(&Value::Object(map)).map_err(|_| Error::invalid("admin"))?;
     bucket.put(&key, &body, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::mailbox;
+    use crate::bucket::Bucket;
+    use crate::key::{self, hash16};
+    use crate::manifest::{Entry, JmapState, Kind, Manifest};
+    use crate::memory::MemoryStore;
+    use crate::policy::Policy;
+    use crate::store::read_mailbox;
+    use crate::uid::synth_uid;
+
+    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    fn state(email: &str) -> JmapState {
+        JmapState::new(email, "m1", "c1", "a1").unwrap()
+    }
+
+    fn mail(id: &str, flags: &str, date: &str, body: &[u8]) -> crate::commit::MailIn {
+        crate::commit::MailIn {
+            jmap_id: id.to_string(),
+            flags: vec![flags.to_string()],
+            internaldate: date.to_string(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn wide() -> Policy {
+        Policy {
+            compact_every_commits: 100,
+            compact_every_secs: u64::MAX / 4,
+            prune_interval_secs: u64::MAX / 4,
+            retention_secs: 10,
+            max_pin_secs: 1,
+        }
+    }
+
+    fn store() -> MemoryStore {
+        let store = MemoryStore::new("");
+        store.set_policy(wide()).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_second_commit_stores_the_merge_uid() {
+        let store = store();
+        let _ = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Seen", "2026-11-27T00:00:00Z", b"hello")],
+            &state("s1"),
+        )
+        .unwrap();
+        let second = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("B", "\\Seen", "2026-11-27T00:00:00Z", b"world")],
+            &state("s2"),
+        )
+        .unwrap();
+        let data = Bucket::get(&store, &second.data_key).unwrap().unwrap();
+        let manifest = Manifest::parse(&data).unwrap();
+        let a = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == "A")
+            .unwrap();
+        let b = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == "B")
+            .unwrap();
+        let wire = synth_uid("A", &BTreeSet::new()).unwrap();
+        assert_eq!(a.uid, 1);
+        assert_eq!(b.uid, 2);
+        assert_eq!(manifest.uidnext, 3);
+        assert_ne!(a.uid, wire);
+        assert!(manifest.uidnext < wire);
+    }
+
+    #[test]
+    fn a_later_commit_stores_the_new_flags() {
+        let store = store();
+        let _ = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Seen", "2026-11-27T00:00:00Z", b"hello")],
+            &state("s1"),
+        )
+        .unwrap();
+        let _ = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Flagged", "2026-11-28T00:00:00Z", b"hello")],
+            &state("s2"),
+        )
+        .unwrap();
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries[0].flags, vec!["\\Flagged".to_string()]);
+        assert_eq!(view.entries[0].internaldate, "2026-11-28T00:00:00Z");
+        assert_eq!(view.entries[0].blob, HELLO);
+        assert_eq!(view.entries[0].size, 5);
+        let third = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("B", "\\Seen", "2026-11-28T00:00:00Z", b"world")],
+            &state("s3"),
+        )
+        .unwrap();
+        let data = Bucket::get(&store, &third.data_key).unwrap().unwrap();
+        let manifest = Manifest::parse(&data).unwrap();
+        let a = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == "A")
+            .unwrap();
+        assert_eq!(a.uid, 1);
+        assert_eq!(a.flags, vec!["\\Flagged".to_string()]);
+        assert_eq!(a.internaldate, "2026-11-28T00:00:00Z");
+        assert_eq!(a.blob, HELLO);
+        assert_eq!(a.size, 5);
+        assert_eq!(manifest.uidnext, 3);
+    }
+
+    fn planted(seq: u64, parent: u64, kind: Kind, account: &str) -> Manifest {
+        Manifest {
+            v: 1,
+            seq,
+            parent,
+            kind,
+            account: account.to_string(),
+            mailbox: "box".to_string(),
+            uidvalidity: 1,
+            uidnext: 2,
+            jmap_state: Some(state("bad")),
+            entries: vec![Entry {
+                uid: 1,
+                blob: HELLO.to_string(),
+                flags: vec!["\\Seen".to_string()],
+                internaldate: "2026-11-27T00:00:00Z".to_string(),
+                size: 5,
+                jmap_id: "A".to_string(),
+            }],
+        }
+    }
+
+    fn plant_rejected_pair(
+        store: &MemoryStore,
+        snap_key: &str,
+        snap: &Manifest,
+        child_key: &str,
+        child: &Manifest,
+    ) {
+        let snap_body = snap.canonical().unwrap();
+        let child_body = child.canonical().unwrap();
+        store.plant(snap_key, &snap_body);
+        store.plant(child_key, &child_body);
+    }
+
+    fn real_key_survives(store: &MemoryStore, data_key: &str) {
+        store.set_now(100);
+        let deleted = super::prune(store, "acct", "box").unwrap();
+        assert_eq!(deleted, 0);
+        assert!(Bucket::get(store, data_key).unwrap().is_some());
+        let view = read_mailbox(store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "A");
+    }
+
+    #[test]
+    fn prune_ignores_a_snapshot_whose_hash_does_not_match() {
+        let store = store();
+        let ack = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Seen", "2026-11-27T00:00:00Z", b"hello")],
+            &state("s1"),
+        )
+        .unwrap();
+        let snap = planted(10, 0, Kind::Snapshot, "acct");
+        let child = planted(11, 10, Kind::Confirm, "acct");
+        let snap_body = snap.canonical().unwrap();
+        let child_body = child.canonical().unwrap();
+        plant_rejected_pair(
+            &store,
+            &key::manifest_key("", "acct", "box", 10, "aaaaaaaaaaaaaaaa"),
+            &snap,
+            &key::manifest_key("", "acct", "box", 11, "bbbbbbbbbbbbbbbb"),
+            &child,
+        );
+        assert_ne!(hash16(&snap_body), "aaaaaaaaaaaaaaaa");
+        assert_ne!(hash16(&child_body), "bbbbbbbbbbbbbbbb");
+        real_key_survives(&store, &ack.data_key);
+    }
+
+    #[test]
+    fn prune_ignores_a_snapshot_whose_seq_does_not_match() {
+        let store = store();
+        let ack = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Seen", "2026-11-27T00:00:00Z", b"hello")],
+            &state("s1"),
+        )
+        .unwrap();
+        let snap = planted(10, 0, Kind::Snapshot, "acct");
+        let child = planted(11, 10, Kind::Confirm, "acct");
+        let snap_body = snap.canonical().unwrap();
+        let child_body = child.canonical().unwrap();
+        plant_rejected_pair(
+            &store,
+            &key::manifest_key("", "acct", "box", 8, &hash16(&snap_body)),
+            &snap,
+            &key::manifest_key("", "acct", "box", 9, &hash16(&child_body)),
+            &child,
+        );
+        real_key_survives(&store, &ack.data_key);
+    }
+
+    #[test]
+    fn prune_ignores_a_snapshot_from_another_account() {
+        let store = store();
+        let ack = mailbox(
+            &store,
+            "acct",
+            "box",
+            &[mail("A", "\\Seen", "2026-11-27T00:00:00Z", b"hello")],
+            &state("s1"),
+        )
+        .unwrap();
+        let snap = planted(10, 0, Kind::Snapshot, "other");
+        let child = planted(11, 10, Kind::Confirm, "other");
+        let snap_body = snap.canonical().unwrap();
+        let child_body = child.canonical().unwrap();
+        plant_rejected_pair(
+            &store,
+            &key::manifest_key("", "acct", "box", 10, &hash16(&snap_body)),
+            &snap,
+            &key::manifest_key("", "acct", "box", 11, &hash16(&child_body)),
+            &child,
+        );
+        real_key_survives(&store, &ack.data_key);
+    }
 }

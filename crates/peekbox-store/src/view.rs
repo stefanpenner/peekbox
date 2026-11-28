@@ -39,11 +39,23 @@ struct Loaded {
     confirmed: bool,
 }
 
+/// One chain read. `tip` is the stored manifest the writer merges onto.
+/// Its uid is the merge uid, not the wire uid.
+pub(crate) struct ChainRead {
+    /// IMAP view.
+    pub view: VisibleView,
+    /// Confirmed tip. `None` means the mailbox has no confirmed manifest.
+    pub tip: Option<Manifest>,
+}
+
 /// Build the view. Invalid and incomplete manifests are skipped.
 ///
 /// Every complete manifest contributes its `jmap_id`s. A newer snapshot does not hide an older id.
 /// The wire uid is [`synth_uid`] of that id. A confirm stamp shares its parent with the next data
 /// manifest. Fork counts confirmed manifests, so that pair is not a fork.
+/// Two complete confirm manifests that share a parent are a fork.
+/// On one chain, a later confirmed manifest supplies flags and the internal date.
+/// Blob and size stay on the first key. A shared parent keeps the lowest key flags.
 ///
 /// # Errors
 ///
@@ -55,6 +67,15 @@ pub fn visible_view(
     raws: &[RawManifest],
     blob_sizes: &BTreeMap<String, u64>,
 ) -> Result<VisibleView, Error> {
+    Ok(read_chain(account, mailbox, raws, blob_sizes)?.view)
+}
+
+pub(crate) fn read_chain(
+    account: &str,
+    mailbox: &str,
+    raws: &[RawManifest],
+    blob_sizes: &BTreeMap<String, u64>,
+) -> Result<ChainRead, Error> {
     let loaded = load(account, mailbox, raws, blob_sizes);
     let start = newest_snapshot(&loaded);
     let confirmed: Vec<Loaded> = loaded
@@ -65,16 +86,21 @@ pub fn visible_view(
     let (tip, chain, walk_fork) = walk(start, &confirmed);
     let fork = walk_fork
         || shared_parent(&confirmed)
+        || shared_confirm(&loaded)
         || off_chain(&confirmed, &chain)
         || snapshot_omits_older(&loaded);
     let entries = assign_uids(&loaded)?;
+    let seq = tip.as_ref().map_or(0, |item| item.manifest.seq);
     let uidnext = view_uidnext(tip.as_ref(), &entries)?;
-    Ok(VisibleView {
-        seq: tip.map_or(0, |item| item.manifest.seq),
-        uidvalidity: 1,
-        uidnext,
-        entries,
-        fork,
+    Ok(ChainRead {
+        view: VisibleView {
+            seq,
+            uidvalidity: 1,
+            uidnext,
+            entries,
+            fork,
+        },
+        tip: tip.map(|item| item.manifest),
     })
 }
 
@@ -109,27 +135,45 @@ fn load(
         .collect()
 }
 
+/// A body the reader keeps. The key hash, the seq, and the account must match.
+pub(crate) fn reader_keeps(
+    account: &str,
+    mailbox: &str,
+    key: &str,
+    body: &[u8],
+    manifest: &Manifest,
+    blob_sizes: &BTreeMap<String, u64>,
+) -> bool {
+    let Some(parsed) = parse_manifest_key(key) else {
+        return false;
+    };
+    if parsed.account != path_id(account) || parsed.mailbox != path_id(mailbox) {
+        return false;
+    }
+    if manifest.account != account || manifest.mailbox != mailbox || manifest.seq != parsed.seq {
+        return false;
+    }
+    sha256_hex(body).starts_with(parsed.hash16) && is_complete(manifest, blob_sizes)
+}
+
+fn accepted_manifest(
+    account: &str,
+    mailbox: &str,
+    key: &str,
+    body: &[u8],
+    blob_sizes: &BTreeMap<String, u64>,
+) -> Option<Manifest> {
+    let manifest = Manifest::parse(body).ok()?;
+    reader_keeps(account, mailbox, key, body, &manifest, blob_sizes).then_some(manifest)
+}
+
 fn accept(
     account: &str,
     mailbox: &str,
     raw: &RawManifest,
     blob_sizes: &BTreeMap<String, u64>,
 ) -> Option<Loaded> {
-    let key = parse_manifest_key(&raw.key)?;
-    if key.account != path_id(account) || key.mailbox != path_id(mailbox) {
-        return None;
-    }
-    let manifest = Manifest::parse(&raw.body).ok()?;
-    if manifest.account != account || manifest.mailbox != mailbox || manifest.seq != key.seq {
-        return None;
-    }
-    let digest = sha256_hex(&raw.body);
-    if !digest.starts_with(key.hash16) {
-        return None;
-    }
-    if !is_complete(&manifest, blob_sizes) {
-        return None;
-    }
+    let manifest = accepted_manifest(account, mailbox, &raw.key, &raw.body, blob_sizes)?;
     Some(Loaded {
         key: raw.key.clone(),
         manifest,
@@ -244,6 +288,37 @@ fn shared_parent(confirmed: &[Loaded]) -> bool {
     false
 }
 
+fn shared_confirm(loaded: &[Loaded]) -> bool {
+    let mut seen = BTreeSet::new();
+    for item in loaded {
+        if item.manifest.kind != Kind::Confirm {
+            continue;
+        }
+        if !seen.insert(item.manifest.parent) {
+            return true;
+        }
+    }
+    false
+}
+
+fn shared_fork_ids(loaded: &[Loaded]) -> BTreeSet<String> {
+    let mut counts: BTreeMap<(u64, &str), usize> = BTreeMap::new();
+    for item in loaded.iter().filter(|item| item.confirmed) {
+        let mut ids = BTreeSet::new();
+        for entry in &item.manifest.entries {
+            ids.insert(entry.jmap_id.as_str());
+        }
+        for id in ids {
+            *counts.entry((item.manifest.parent, id)).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_key, count)| *count >= 2)
+        .map(|((_parent, id), _count)| id.to_string())
+        .collect()
+}
+
 fn off_chain(confirmed: &[Loaded], chain: &[String]) -> bool {
     confirmed
         .iter()
@@ -251,14 +326,22 @@ fn off_chain(confirmed: &[Loaded], chain: &[String]) -> bool {
 }
 
 fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
+    let shared = shared_fork_ids(loaded);
     let mut ordered = loaded.to_vec();
     ordered.sort_by(|left, right| left.key.cmp(&right.key));
     let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
     for item in &ordered {
         for entry in &item.manifest.entries {
-            fields
-                .entry(entry.jmap_id.clone())
-                .or_insert_with(|| entry.clone());
+            match fields.get_mut(&entry.jmap_id) {
+                None => {
+                    fields.insert(entry.jmap_id.clone(), entry.clone());
+                }
+                Some(kept) if item.confirmed && !shared.contains(&entry.jmap_id) => {
+                    kept.flags.clone_from(&entry.flags);
+                    kept.internaldate.clone_from(&entry.internaldate);
+                }
+                Some(_) => {}
+            }
         }
     }
     let mut ids: Vec<String> = fields.keys().cloned().collect();
@@ -567,6 +650,75 @@ mod tests {
         let mid = manifest(6, 5, Kind::Confirm, Some("s6"), vec![entry(1, "A")], 2);
         let low = manifest(7, 6, Kind::Confirm, Some("s7"), vec![entry(1, "A")], 2);
         let got = view(&[raw(&high), raw(&mid), raw(&low)]);
+        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
+    }
+
+    #[test]
+    fn a_later_confirmed_manifest_supplies_flags_and_the_date() {
+        let mut older = entry(1, "A");
+        older.flags = vec!["\\Seen".to_string()];
+        older.internaldate = "2026-11-27T00:00:00Z".to_string();
+        let mut newer = entry(1, "A");
+        newer.flags = vec!["\\Flagged".to_string()];
+        newer.internaldate = "2026-11-28T00:00:00Z".to_string();
+        newer.blob = "ab".repeat(32);
+        newer.size = 4;
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![older.clone()], 2);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![older.clone()], 2);
+        let delta = manifest(3, 1, Kind::Delta, None, vec![newer.clone()], 2);
+        let delta_stamp = manifest(4, 3, Kind::Confirm, Some("s2"), vec![newer], 2);
+        let mut blob_sizes = sizes();
+        blob_sizes.insert("ab".repeat(32), 4);
+        let got = visible_view(
+            "acct",
+            "box",
+            &[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)],
+            &blob_sizes,
+        )
+        .unwrap();
+        assert!(!got.fork);
+        let row = &got.entries[0];
+        assert_eq!(row.flags, vec!["\\Flagged".to_string()]);
+        assert_eq!(row.internaldate, "2026-11-28T00:00:00Z");
+        assert_eq!(row.blob, older.blob);
+        assert_eq!(row.size, older.size);
+        assert_eq!(row.uid, wire("A"));
+    }
+
+    #[test]
+    fn a_shared_parent_keeps_the_lowest_key_flags() {
+        let mut root_entry = entry(1, "A");
+        root_entry.flags = vec!["\\Seen".to_string()];
+        let mut left_entry = entry(1, "A");
+        left_entry.flags = vec!["\\Flagged".to_string()];
+        let mut right_entry = entry(1, "A");
+        right_entry.flags = vec!["\\Answered".to_string()];
+        let root = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![root_entry], 2);
+        let root_stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
+        let left = manifest(3, 1, Kind::Delta, None, vec![left_entry], 2);
+        let left_stamp = manifest(4, 3, Kind::Confirm, Some("sL"), vec![entry(1, "A")], 2);
+        let right = manifest(5, 1, Kind::Delta, None, vec![right_entry], 2);
+        let right_stamp = manifest(6, 5, Kind::Confirm, Some("sR"), vec![entry(1, "A")], 2);
+        let got = view(&[
+            raw(&root),
+            raw(&root_stamp),
+            raw(&left),
+            raw(&left_stamp),
+            raw(&right),
+            raw(&right_stamp),
+        ]);
+        assert!(got.fork);
+        assert_eq!(got.entries[0].flags, vec!["\\Seen".to_string()]);
+        assert_eq!(got.entries[0].blob, HELLO);
+    }
+
+    #[test]
+    fn two_complete_confirms_that_share_a_parent_are_a_fork() {
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
+        let extra = manifest(3, 1, Kind::Confirm, Some("s3"), vec![entry(1, "A")], 2);
+        let got = view(&[raw(&snap), raw(&stamp), raw(&extra)]);
+        assert!(got.fork);
         assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
     }
 }
