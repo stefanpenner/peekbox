@@ -54,10 +54,9 @@ async fn login_select_fetch_and_reject_write() {
     let text = read_until(&mut io, "A4 NO").await;
     assert!(text.contains("A1 OK"), "{text}");
     assert_ne!(boot.uid, 1);
-    assert!(text.contains("[READ-ONLY]"), "{text}");
     assert!(text.contains(&format!("UID {}", boot.uid)), "{text}");
-    assert!(text.contains("A4 NO"), "{text}");
-    assert!(text.contains("read-only"), "{text}");
+    let a4 = tagged_line(&text, "A4 ");
+    assert!(a4.contains("NO [READ-ONLY] read-only"), "{a4}");
     assert!(!text.contains(&boot.password), "{text}");
     assert!(!log_text().contains(&boot.password), "{}", log_text());
 }
@@ -137,6 +136,36 @@ async fn metrics_path_lists_connections() {
     assert!(body.contains("peekbox_connections"), "{body}");
     let missing = http_get(boot.bound.metrics_addr(), "/other").await;
     assert!(missing.contains("404"), "{missing}");
+}
+
+#[tokio::test]
+async fn metrics_lists_garage_and_manifests() {
+    let boot = boot(
+        local_directory("http://127.0.0.1:9/introspect"),
+        30,
+        86_400,
+        false,
+    )
+    .await;
+    let mut io = tls_connect(boot.bound.tls_addr(), Arc::clone(&boot.client)).await;
+    let _greeting = read_until(&mut io, "\r\n").await;
+    let login = format!("A1 LOGIN ada \"{}\"\r\n", boot.password);
+    write_all(&mut io, &login).await;
+    let logged = read_until(&mut io, "A1 OK").await;
+    assert!(logged.contains("A1 OK"), "{logged}");
+    write_all(&mut io, "A2 SELECT INBOX\r\n").await;
+    let selected = read_until(&mut io, "A2 OK").await;
+    assert!(selected.contains("A2 OK"), "{selected}");
+    let body = http_get(boot.bound.metrics_addr(), "/metrics").await;
+    assert!(
+        body.contains("peekbox_garage_request_duration_seconds"),
+        "{body}"
+    );
+    assert!(body.contains("peekbox_manifest_count"), "{body}");
+    assert!(
+        body.contains("peekbox_manifest_last_prune_timestamp_seconds"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -250,6 +279,12 @@ async fn boot(directory: Directory, poll: u64, pin: u64, plain: bool) -> Boot {
         password,
         uid,
     }
+}
+
+fn tagged_line<'a>(text: &'a str, tag: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.starts_with(tag))
+        .unwrap_or("")
 }
 
 fn password_of() -> String {

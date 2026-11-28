@@ -18,6 +18,7 @@ use crate::config::Settings;
 use crate::error::Error;
 use crate::gate::{Authed, Fail, Gate, Note};
 use crate::http;
+use crate::store::Metered;
 use crate::tls::install_crypto;
 
 /// Bound listeners. Drop stops the accept loops.
@@ -70,6 +71,7 @@ where
 {
     install_crypto();
     let metrics = Arc::new(Metrics::new());
+    let store = Metered::new(store, Arc::clone(&metrics));
     let (stop, stop_rx) = watch::channel(false);
 
     let tls_listener = TcpListener::bind(settings.listen())
