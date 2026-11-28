@@ -82,6 +82,30 @@ fn a_later_non_sync_header_still_hides_the_mail() {
 }
 
 #[test]
+fn a_partial_header_stays_until_the_next_push() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A0 SELECT INBOX\r\n");
+    let bad = cmd(&mut imap, "A1 SEARCH TEXT {1+}\r\nZ{0");
+    must_contain(&bad, "A1 BAD");
+    assert!(!bad.contains("Body text"), "{bad}");
+    let next = cmd(&mut imap, "\r\nA3 FETCH 1 RFC822\r\n");
+    assert!(!next.contains("Body text"), "{next}");
+    assert!(!next.contains("A3 OK"), "{next}");
+}
+
+#[test]
+fn a_partial_length_stays_until_the_next_push() {
+    let mut imap = session(two_mail_store());
+    cmd(&mut imap, "A0 SELECT INBOX\r\n");
+    let bad = cmd(&mut imap, "A1 SEARCH TEXT {1+}\r\nZ{19");
+    must_contain(&bad, "A1 BAD");
+    assert!(!bad.contains("Body text"), "{bad}");
+    let next = cmd(&mut imap, "}\r\nA3 FETCH 1 RFC822\r\n");
+    assert!(!next.contains("Body text"), "{next}");
+    assert!(!next.contains("A3 OK"), "{next}");
+}
+
+#[test]
 fn a_leading_sync_header_still_runs_the_next_command() {
     let mut imap = session(two_mail_store());
     cmd(&mut imap, "A0 SELECT INBOX\r\n");

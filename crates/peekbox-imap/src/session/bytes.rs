@@ -274,7 +274,8 @@ fn open_literal(buffer: &[u8], sync_splits: bool) -> Option<OpenReject> {
         match next_piece(buffer, index) {
             Piece::None => {
                 if saw {
-                    return Some(due_crlf(at, buffer.len()));
+                    // The tail may be a partial header. Keep it until that header or the CRLF arrives.
+                    return Some(due_crlf(at, index));
                 }
                 return None;
             }
@@ -317,7 +318,7 @@ fn open_literal(buffer: &[u8], sync_splits: bool) -> Option<OpenReject> {
     if !saw {
         return None;
     }
-    Some(due_crlf(at, buffer.len()))
+    Some(due_crlf(at, index))
 }
 
 fn resume_literal(mut buffer: Vec<u8>, discard: usize) -> LiteralReject {
@@ -369,10 +370,10 @@ fn resume_literal(mut buffer: Vec<u8>, discard: usize) -> LiteralReject {
     }
 }
 
-fn due_crlf(at: usize, len: usize) -> OpenReject {
+fn due_crlf(at: usize, rest_from: usize) -> OpenReject {
     OpenReject {
         at,
-        rest_from: len,
+        rest_from,
         discard: CRLF_DUE,
     }
 }
@@ -391,9 +392,16 @@ enum Piece {
 
 fn next_piece(buffer: &[u8], from: usize) -> Piece {
     let mut index = from;
+    let mut partial = false;
     while index < buffer.len() {
         if buffer[index] == b'\r' && buffer.get(index + 1) == Some(&b'\n') {
-            return Piece::Line { end: index + 2 };
+            if !partial {
+                return Piece::Line { end: index + 2 };
+            }
+            // This CRLF ends an unfinished header. It does not end the command.
+            partial = false;
+            index += 2;
+            continue;
         }
         if buffer[index] == b'{' {
             if let Some(header) = read_header(&buffer[index..]) {
@@ -403,10 +411,20 @@ fn next_piece(buffer: &[u8], from: usize) -> Piece {
                     mode: header.mode,
                 };
             }
+            if partial_literal(&buffer[index + 1..]) {
+                partial = true;
+            }
         }
         index += 1;
     }
     Piece::None
+}
+
+fn partial_literal(bytes: &[u8]) -> bool {
+    match bytes.first() {
+        None => true,
+        Some(byte) => byte.is_ascii_digit(),
+    }
 }
 
 fn command_tag(buffer: &[u8]) -> Option<Tag<'static>> {
@@ -505,7 +523,20 @@ fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_header_end, missed_literal, LiteralReject};
+    use super::{literal_header_end, literal_reject, missed_literal, LiteralReject};
+
+    #[test]
+    fn a_partial_zero_stays_in_the_rest() {
+        match literal_reject(b"A1 SEARCH TEXT {1+}\r\nZ{0".to_vec(), 0) {
+            LiteralReject::Bad { rest, discard } => {
+                assert_eq!(rest, b"{0", "{discard:#x} {rest:?}");
+                assert_eq!(discard, 1 << 32);
+            }
+            LiteralReject::Need { .. } => panic!("need"),
+            LiteralReject::Pass(_) => panic!("pass"),
+            LiteralReject::ReadOnly { .. } => panic!("read only"),
+        }
+    }
 
     #[test]
     fn a_padded_header_matches_its_length() {
