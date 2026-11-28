@@ -275,6 +275,28 @@ fn a_sync_literal_keeps_the_next_command() {
 }
 
 #[test]
+fn padded_non_sync_literal_returns() {
+    let mut imap = session(two_mail_store());
+    let first = imap.push(b"p024 SEARCH TEXT {05+}\r\n");
+    let text = text_of(&first);
+    assert!(first.len() < 8192, "{}", first.len());
+    must_contain(&text, "p024");
+    must_contain(&text, "BAD");
+    let next = cmd(&mut imap, "A3 NOOP\r\n");
+    must_contain(&next, "A3 OK");
+}
+
+#[test]
+fn a_padded_literal_with_a_body_matches_the_plain_header() {
+    let mut plain = session(two_mail_store());
+    let mut padded = session(two_mail_store());
+    let plain_out = plain.push(b"A1 SEARCH TEXT {5+}\r\nhello TEXT {5+}\r\n");
+    let padded_out = padded.push(b"A1 SEARCH TEXT {05+}\r\nhello TEXT {5+}\r\n");
+    assert_eq!(plain_out, padded_out);
+    must_contain(&cmd(&mut padded, "A3 NOOP\r\n"), "A3 OK");
+}
+
+#[test]
 fn list_empty_name_returns_the_delimiter_and_the_root() {
     let mut imap = session(two_mail_store());
     let list = cmd(&mut imap, "A1 LIST \"\" \"\"\r\n");

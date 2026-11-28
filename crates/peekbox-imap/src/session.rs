@@ -246,21 +246,24 @@ impl<S: ReadStore> Session<S> {
         length: u32,
         mode: LiteralMode,
     ) -> Step {
-        let Some(at) = literal_at(&buffer, length) else {
-            self.buffer = buffer;
-            return Step::Out(wire::bad(tag, "literal"));
+        let Some(hit) = literal_at(&buffer, length) else {
+            return self.missed_literal(buffer, tag);
         };
         let need = usize::try_from(length).unwrap_or(usize::MAX);
-        let have = buffer.len().saturating_sub(at);
-        let write = prefix_is_write(&buffer[..at]);
+        let have = buffer.len().saturating_sub(hit.end);
+        // Discard on a short padded header would eat the next command.
+        if hit.padded && mode != LiteralMode::Sync && have < need {
+            return self.missed_literal(buffer, tag);
+        }
+        let write = prefix_is_write(&buffer[..hit.end]);
         // A sync literal waits for `+`. A tagged reject must not eat the next command.
         if mode == LiteralMode::Sync {
-            self.buffer = buffer[at..].to_vec();
+            self.buffer = buffer[hit.end..].to_vec();
         } else if have < need {
             self.discard = need - have;
             self.buffer.clear();
         } else {
-            self.buffer = buffer[at + need..].to_vec();
+            self.buffer = buffer[hit.end + need..].to_vec();
         }
         let out = if write {
             wire::no(tag, Some(Code::ReadOnly), "read-only")
@@ -268,6 +271,16 @@ impl<S: ReadStore> Session<S> {
             wire::bad(tag, "literal")
         };
         Step::Out(out)
+    }
+
+    fn missed_literal(&mut self, mut buffer: Vec<u8>, tag: &Tag<'_>) -> Step {
+        let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
+            self.buffer = buffer;
+            return Step::Need;
+        };
+        buffer.drain(..=nl);
+        self.buffer = buffer;
+        Step::Out(wire::bad(tag, "literal"))
     }
 
     fn fail_line(&mut self, buffer: Vec<u8>) -> Step {
@@ -825,22 +838,73 @@ fn prefix_is_write(prefix: &[u8]) -> bool {
     is_write(&rest)
 }
 
-fn literal_at(buffer: &[u8], length: u32) -> Option<usize> {
-    let sync = format!("{{{length}}}\r\n");
-    let plus = format!("{{{length}+}}\r\n");
-    let sync_at = find_bytes(buffer, sync.as_bytes()).map(|at| at + sync.len());
-    let plus_at = find_bytes(buffer, plus.as_bytes()).map(|at| at + plus.len());
-    match (sync_at, plus_at) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (Some(at), None) | (None, Some(at)) => Some(at),
-        (None, None) => None,
-    }
+struct LiteralAt {
+    end: usize,
+    padded: bool,
 }
 
-fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
+fn literal_at(buffer: &[u8], length: u32) -> Option<LiteralAt> {
+    let mut index = 0;
+    while index < buffer.len() {
+        let rel = buffer[index..].iter().position(|byte| *byte == b'{')?;
+        let open = index + rel;
+        if let Some(hit) = header_at(&buffer[open..], length) {
+            return Some(LiteralAt {
+                end: open + hit.end,
+                padded: hit.padded,
+            });
+        }
+        index = open + 1;
+    }
+    None
+}
+
+fn header_at(bytes: &[u8], length: u32) -> Option<LiteralAt> {
+    if bytes.first() != Some(&b'{') {
         return None;
     }
-    hay.windows(needle.len())
-        .position(|window| window == needle)
+    let mut cursor = 1;
+    let mut value: u32 = 0;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+        let digit = u32::from(bytes[cursor] - b'0');
+        value = value.checked_mul(10)?.checked_add(digit)?;
+        cursor += 1;
+    }
+    let digits = cursor - 1;
+    if digits == 0 || value != length {
+        return None;
+    }
+    let padded = digits > 1 && bytes.get(1) == Some(&b'0');
+    if bytes.get(cursor) == Some(&b'+') {
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'}') {
+        return None;
+    }
+    cursor += 1;
+    if bytes.get(cursor) != Some(&b'\r') || bytes.get(cursor + 1) != Some(&b'\n') {
+        return None;
+    }
+    Some(LiteralAt {
+        end: cursor + 2,
+        padded,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_at;
+
+    #[test]
+    fn a_padded_header_matches_its_length() {
+        let hit = literal_at(b"p024 SEARCH TEXT {05+}\r\n", 5).expect("header");
+        assert_eq!(hit.end, b"p024 SEARCH TEXT {05+}\r\n".len());
+        assert!(hit.padded);
+        assert!(!literal_at(b"{5+}\r\n", 5).expect("plain").padded);
+        assert!(!literal_at(b"{5}\r\n", 5).expect("sync").padded);
+        assert!(literal_at(b"{05}\r\n", 5).expect("padded sync").padded);
+        assert!(literal_at(b"{15+}\r\n", 5).is_none());
+        let body = literal_at(b"TEXT {05+}\r\nhello", 5).expect("body");
+        assert_eq!(&b"TEXT {05+}\r\nhello"[body.end..], b"hello");
+    }
 }
