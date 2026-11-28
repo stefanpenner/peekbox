@@ -511,7 +511,7 @@ mod tests {
     use crate::bucket::Bucket;
     use crate::catalog::{ContactIn, MailboxRole, MailboxRow};
     use crate::commit::MailIn;
-    use crate::error::ErrorKind;
+    use crate::error::{Error, ErrorKind};
     use crate::key::{self, may_prune};
     use crate::manifest::{JmapState, Kind, Manifest};
     use crate::policy::Policy;
@@ -976,4 +976,77 @@ mod tests {
     }
 
     fn accepts_reader(_: &dyn ReadStore) {}
+
+    const POINTER_HINT: &[u8] = br#"{"key":"manifests/missing","seq":1,"uidvalidity":1,"v":1}"#;
+
+    struct PointerSwap<'a> {
+        store: &'a MemoryStore,
+    }
+
+    impl ReadStore for PointerSwap<'_> {
+        fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+            let keys = self.store.list_manifests(account, mailbox)?;
+            self.store
+                .plant(&key::pointer_key("", account, mailbox), POINTER_HINT);
+            Ok(keys)
+        }
+
+        fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.store.load_manifest(key)
+        }
+
+        fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+            self.store.head_blob(hash)
+        }
+
+        fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.store.get_blob(hash)
+        }
+
+        fn load_mailbox_list(&self, account: &str) -> Result<crate::catalog::MailboxList, Error> {
+            self.store.load_mailbox_list(account)
+        }
+    }
+
+    #[test]
+    fn a_pointer_swap_during_a_read_stays_a_hint() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap();
+        let pointer = key::pointer_key("", "acct", "box");
+        let before = store.get(&pointer).unwrap().unwrap();
+        assert_ne!(before.as_ref(), POINTER_HINT);
+        let view = read_mailbox(&PointerSwap { store: &store }, "acct", "box", None).unwrap();
+        let mut ids: Vec<_> = view
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["A", "B"]);
+        assert_eq!(store.get(&pointer).unwrap().unwrap().as_ref(), POINTER_HINT);
+    }
+
+    #[test]
+    fn a_missing_blob_is_not_emitted() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
+            .unwrap();
+        let missing = key::sha256_hex(b"world");
+        store.hide_key(&key::blob_key("", &missing));
+        assert!(store.head_blob(&missing).unwrap().is_none());
+        let view = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "A");
+    }
 }
