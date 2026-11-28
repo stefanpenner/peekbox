@@ -192,10 +192,13 @@ impl<S: ReadStore> Session<S> {
         wire::bye()
     }
 
-    fn pin_of(&self, account: &str, mailbox: &str) -> Option<BTreeSet<String>> {
+    fn pin_of(&self, account: &str, mailbox: &str) -> Option<&BTreeSet<String>> {
         let selected = self.selected.as_ref()?;
-        (selected.account == account && selected.mailbox_id == mailbox)
-            .then(|| selected.pin.clone())
+        if selected.account == account && selected.mailbox_id == mailbox {
+            Some(&selected.pin)
+        } else {
+            None
+        }
     }
 
     fn list(
@@ -241,7 +244,7 @@ impl<S: ReadStore> Session<S> {
             return wire::no(tag, None, "no mailbox");
         };
         let pin = self.pin_of(&hit.account, &hit.id);
-        let view = match mail::load_view(&self.store, &hit.account, &hit.id, pin.as_ref()) {
+        let view = match mail::load_view(&self.store, &hit.account, &hit.id, pin) {
             Ok(view) => view,
             Err(err) => return no_store(tag, &err),
         };
@@ -324,7 +327,7 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn exists_bytes(&mut self) -> Result<Vec<u8>, Error> {
-        let Some(selected) = self.selected.clone() else {
+        let Some(selected) = &self.selected else {
             return Ok(Vec::new());
         };
         let view = mail::load_view(
@@ -432,7 +435,10 @@ fn key_needs_blob(key: &SearchKey<'_>) -> bool {
     }
 }
 
-fn needs_auth(body: &CommandBody<'_>) -> bool {
+/// Report whether the command needs a login.
+/// ID, CAPABILITY, NOOP, LOGOUT, LOGIN, and AUTHENTICATE do not.
+#[must_use]
+pub fn needs_auth(body: &CommandBody<'_>) -> bool {
     !matches!(
         body,
         CommandBody::Capability

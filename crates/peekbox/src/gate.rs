@@ -11,7 +11,9 @@ use imap_codec::imap_types::secret::Secret;
 use imap_codec::{AuthenticateDataCodec, CommandCodec};
 use peekbox_auth::{login_username, Directory, User};
 use peekbox_imap::reject::is_write;
-use peekbox_imap::{id_reply, literal_reject, missed_literal, reply_line, LiteralReject};
+use peekbox_imap::{
+    id_reply, literal_reject, missed_literal, needs_auth, reply_line, LiteralReject,
+};
 use zeroize::Zeroize;
 
 use crate::wire;
@@ -580,17 +582,6 @@ fn authed_of(user: &User) -> Authed {
     Authed {
         accounts: user.accounts().to_vec(),
     }
-}
-
-fn needs_auth(body: &CommandBody<'_>) -> bool {
-    !matches!(
-        body,
-        CommandBody::Capability
-            | CommandBody::Noop
-            | CommandBody::Logout
-            | CommandBody::Login { .. }
-            | CommandBody::Authenticate { .. }
-    )
 }
 
 #[cfg(test)]
