@@ -192,7 +192,21 @@ impl<S: ReadStore> Session<S> {
                 self.buffer = buffer;
                 Step::Need
             }
-            Err(IdleDoneDecodeError::Failed) => self.fail_line(buffer),
+            Err(IdleDoneDecodeError::Failed) => self.idle_failed(buffer),
+        }
+    }
+
+    fn idle_failed(&mut self, buffer: Vec<u8>) -> Step {
+        let tag = command_tag(&buffer);
+        match literal_reject(buffer, 0) {
+            LiteralReject::Pass(buffer) => self.fail_line(buffer),
+            LiteralReject::Need { buffer, discard } => {
+                self.buffer = buffer;
+                self.discard = discard;
+                Step::Need
+            }
+            LiteralReject::Bad { rest, discard } => self.reject_out(tag, rest, discard, false),
+            LiteralReject::ReadOnly { rest, discard } => self.reject_out(tag, rest, discard, true),
         }
     }
 
@@ -214,15 +228,16 @@ impl<S: ReadStore> Session<S> {
 
 /// Decide the buffer and the reply for one rejected literal.
 ///
-/// A sync literal does not wait. Bytes after its header are the next command.
-/// A non-sync body ends at the command CRLF. A later header stays in that command.
+/// A leading sync literal does not wait. Bytes after that header are the next command.
+/// A non-sync body ends at the command CRLF.
+/// A later header stays in that command. A sync header in that tail does not end the scan.
 /// `discard` is the count still due from an earlier literal.
 #[must_use]
 pub fn literal_reject(buffer: Vec<u8>, discard: usize) -> LiteralReject {
     if discard != 0 {
         return resume_literal(buffer, discard);
     }
-    match open_literal(&buffer) {
+    match open_literal(&buffer, true) {
         None => LiteralReject::Pass(buffer),
         Some(OpenReject {
             at,
@@ -248,7 +263,7 @@ struct OpenReject {
     discard: usize,
 }
 
-fn open_literal(buffer: &[u8]) -> Option<OpenReject> {
+fn open_literal(buffer: &[u8], sync_splits: bool) -> Option<OpenReject> {
     let mut index = 0;
     let mut saw = false;
     let mut at = 0;
@@ -275,9 +290,10 @@ fn open_literal(buffer: &[u8]) -> Option<OpenReject> {
                 });
             }
             Piece::Header { end, length, mode } => {
+                let first = !saw;
                 saw = true;
                 at = end;
-                if mode == LiteralMode::Sync {
+                if sync_splits && first && mode == LiteralMode::Sync {
                     // The client has not sent a body. The tail is the next command.
                     return Some(OpenReject {
                         at,
@@ -331,7 +347,7 @@ fn resume_literal(mut buffer: Vec<u8>, discard: usize) -> LiteralReject {
             buffer,
             discard: CRLF_DUE,
         },
-        Piece::Header { .. } => match open_literal(&buffer) {
+        Piece::Header { .. } => match open_literal(&buffer, false) {
             Some(OpenReject {
                 rest_from, discard, ..
             }) => {
