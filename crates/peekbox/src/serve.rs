@@ -1,9 +1,10 @@
 //! Accept a socket, check auth, then run one read-only session.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use imap_codec::decode::Decoder;
+use imap_codec::decode::{CommandDecodeError, Decoder};
 use imap_codec::CommandCodec;
 use peekbox_imap::Session;
 use peekbox_metrics::{ErrorKind as MetricError, Metrics};
@@ -136,29 +137,30 @@ async fn accept_tls<S>(
     S: ReadStore + Clone + Send + Sync + 'static,
 {
     let acceptor = TlsAcceptor::from(tls);
-    loop {
-        let accepted = tokio::select! {
-            biased;
-            _ = stop.changed() => break,
-            result = listener.accept() => result,
-        };
-        let Ok((tcp, _)) = accepted else {
-            break;
-        };
-        let acceptor = acceptor.clone();
-        let settings = settings.clone();
-        let store = store.clone();
-        let metrics = Arc::clone(&metrics);
-        tokio::spawn(async move {
-            if let Ok(stream) = acceptor.accept(tcp).await {
-                let _open = Open::new(&metrics);
-                run_tls(stream, settings, store, metrics).await;
-            } else {
-                metrics.record_error(MetricError::Tls, "");
-                tracing::warn!("tls handshake failed");
-            }
-        });
-    }
+    pull_accepts(
+        || {
+            let listener = &listener;
+            async move { listener.accept().await.map(|(tcp, _)| tcp) }
+        },
+        &mut stop,
+        "tls",
+        |tcp| {
+            let acceptor = acceptor.clone();
+            let settings = settings.clone();
+            let store = store.clone();
+            let metrics = Arc::clone(&metrics);
+            tokio::spawn(async move {
+                if let Ok(stream) = acceptor.accept(tcp).await {
+                    let _open = Open::new(&metrics);
+                    run_tls(stream, settings, store, metrics).await;
+                } else {
+                    metrics.record_error(MetricError::Tls, "");
+                    tracing::warn!("tls handshake failed");
+                }
+            });
+        },
+    )
+    .await;
 }
 
 async fn accept_plain<S>(
@@ -170,22 +172,49 @@ async fn accept_plain<S>(
 ) where
     S: ReadStore + Clone + Send + Sync + 'static,
 {
+    pull_accepts(
+        || {
+            let listener = &listener;
+            async move { listener.accept().await.map(|(tcp, _)| tcp) }
+        },
+        &mut stop,
+        "plain",
+        |tcp| {
+            let settings = settings.clone();
+            let store = store.clone();
+            let metrics = Arc::clone(&metrics);
+            tokio::spawn(async move {
+                let _open = Open::new(&metrics);
+                run_plain(tcp, settings, store, metrics).await;
+            });
+        },
+    )
+    .await;
+}
+
+async fn pull_accepts<F, Fut>(
+    mut accept: F,
+    stop: &mut watch::Receiver<bool>,
+    kind: &str,
+    mut spawn: impl FnMut(TcpStream),
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::io::Result<TcpStream>>,
+{
     loop {
         let accepted = tokio::select! {
             biased;
             _ = stop.changed() => break,
-            result = listener.accept() => result,
+            result = accept() => result,
         };
-        let Ok((tcp, _)) = accepted else {
-            break;
-        };
-        let settings = settings.clone();
-        let store = store.clone();
-        let metrics = Arc::clone(&metrics);
-        tokio::spawn(async move {
-            let _open = Open::new(&metrics);
-            run_plain(tcp, settings, store, metrics).await;
-        });
+        match accepted {
+            Ok(tcp) => spawn(tcp),
+            Err(err) => {
+                tracing::warn!(error = %err, listener = kind, "accept failed");
+                // A ready error would spin this task. Yield so other tasks can run.
+                tokio::task::yield_now().await;
+            }
+        }
     }
 }
 
@@ -205,9 +234,16 @@ where
     let account = user.accounts.first().cloned().unwrap_or_default();
     let mut session = Session::authenticated(store, user.accounts);
     session.set_max_pin_secs(settings.max_pin_secs());
+    let mut span = CommandSpan::new();
     if !pending.is_empty() {
-        let Some((next, out)) =
-            push_session(session, pending, Arc::clone(&metrics), account.clone()).await
+        let Some((next, out)) = push_session(
+            session,
+            pending,
+            Arc::clone(&metrics),
+            account.clone(),
+            &mut span,
+        )
+        .await
         else {
             metrics.record_error(MetricError::Protocol, &account);
             return;
@@ -217,7 +253,15 @@ where
             return;
         }
     }
-    session_loop(&mut io, session, metrics, account, settings.idle_poll()).await;
+    session_loop(
+        &mut io,
+        session,
+        metrics,
+        account,
+        settings.idle_poll(),
+        &mut span,
+    )
+    .await;
 }
 
 async fn run_plain<S>(mut io: TcpStream, settings: Settings, store: S, metrics: Arc<Metrics>)
@@ -229,12 +273,14 @@ where
     if !send(&mut io, &session.greeting()).await {
         return;
     }
+    let mut span = CommandSpan::new();
     session_loop(
         &mut io,
         session,
         metrics,
         String::new(),
         settings.idle_poll(),
+        &mut span,
     )
     .await;
 }
@@ -295,6 +341,7 @@ async fn session_loop<IO, S>(
     metrics: Arc<Metrics>,
     account: String,
     poll: std::time::Duration,
+    span: &mut CommandSpan,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin,
     S: ReadStore + Send + 'static,
@@ -329,7 +376,7 @@ async fn session_loop<IO, S>(
             Chunk::Data(size) => {
                 let bytes = buf[..size].to_vec();
                 let Some((next, out)) =
-                    push_session(session, bytes, Arc::clone(&metrics), account.clone()).await
+                    push_session(session, bytes, Arc::clone(&metrics), account.clone(), span).await
                 else {
                     metrics.record_error(MetricError::Protocol, &account);
                     break;
@@ -348,16 +395,18 @@ async fn push_session<S>(
     bytes: Vec<u8>,
     metrics: Arc<Metrics>,
     account: String,
+    span: &mut CommandSpan,
 ) -> Option<(Session<S>, Vec<u8>)>
 where
     S: ReadStore + Send + 'static,
 {
+    let names = span.names(&bytes);
     off_runtime(move || {
-        let name = command_name(&bytes);
         let started = Instant::now();
         let out = session.push(&bytes);
-        if let Some(name) = name {
-            metrics.observe_command(name, &account, started.elapsed().as_secs_f64());
+        let seconds = started.elapsed().as_secs_f64();
+        for name in names {
+            metrics.observe_command(name, &account, seconds);
         }
         note_store(&metrics, &out, &account);
         (session, out)
@@ -418,21 +467,175 @@ fn apply(metrics: &Metrics, notes: &[Note], account: &str) {
     }
 }
 
-fn command_name(bytes: &[u8]) -> Option<&'static str> {
-    let Ok((_, command)) = CommandCodec::new().decode(bytes) else {
-        return None;
-    };
-    Some(command.body.name())
+// A literal above this size is not timed. The body is skipped.
+const MAX_LITERAL: usize = 64 * 1024;
+const MAX_SPAN: usize = 128 * 1024;
+
+struct CommandSpan {
+    pending: Vec<u8>,
+    skip: usize,
+}
+
+impl CommandSpan {
+    const fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+            skip: 0,
+        }
+    }
+
+    fn names(&mut self, chunk: &[u8]) -> Vec<&'static str> {
+        let chunk = self.eat_skip(chunk);
+        if self.pending.len().saturating_add(chunk.len()) > MAX_SPAN {
+            self.pending.clear();
+        }
+        if chunk.len() > MAX_SPAN {
+            return Vec::new();
+        }
+        self.pending.extend_from_slice(chunk);
+        let mut names = Vec::new();
+        loop {
+            match self.next_step() {
+                SpanStep::Stop => break,
+                SpanStep::Drop(length) => {
+                    self.pending.clear();
+                    self.skip = length;
+                    break;
+                }
+                SpanStep::Clear => {
+                    self.pending.clear();
+                    break;
+                }
+                SpanStep::SkipLine(cut) => {
+                    self.pending.drain(..=cut);
+                }
+                SpanStep::Take { used, name } => {
+                    names.push(name);
+                    self.pending.drain(..used);
+                }
+            }
+        }
+        names
+    }
+
+    fn eat_skip<'a>(&mut self, chunk: &'a [u8]) -> &'a [u8] {
+        if self.skip == 0 {
+            return chunk;
+        }
+        if chunk.len() <= self.skip {
+            self.skip -= chunk.len();
+            return b"";
+        }
+        let rest = &chunk[self.skip..];
+        self.skip = 0;
+        rest
+    }
+
+    fn next_step(&self) -> SpanStep {
+        match CommandCodec::new().decode(&self.pending) {
+            Ok((rest, command)) => {
+                let used = self.pending.len() - rest.len();
+                if used == 0 {
+                    SpanStep::Stop
+                } else {
+                    SpanStep::Take {
+                        used,
+                        name: command.body.name(),
+                    }
+                }
+            }
+            Err(CommandDecodeError::Incomplete) => SpanStep::Stop,
+            Err(CommandDecodeError::LiteralFound { length, .. }) => {
+                let length = usize::try_from(length).unwrap_or(usize::MAX);
+                if length > MAX_LITERAL {
+                    SpanStep::Drop(length)
+                } else {
+                    SpanStep::Stop
+                }
+            }
+            Err(CommandDecodeError::Failed) => {
+                match self.pending.iter().position(|byte| *byte == b'\n') {
+                    Some(cut) => SpanStep::SkipLine(cut),
+                    None => SpanStep::Clear,
+                }
+            }
+        }
+    }
+}
+
+enum SpanStep {
+    Stop,
+    Drop(usize),
+    Clear,
+    SkipLine(usize),
+    Take { used: usize, name: &'static str },
 }
 
 fn note_store(metrics: &Metrics, out: &[u8], account: &str) {
-    let hit = out.split(|byte| *byte == b'\n').any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        line.ends_with(b" NO store")
-    });
-    if hit {
+    if store_reply(out) {
         metrics.record_error(MetricError::Store, account);
     }
+}
+
+fn store_reply(out: &[u8]) -> bool {
+    let mut start = 0;
+    let mut index = 0;
+    while index < out.len() {
+        if out[index] == b'{' {
+            if let Some(end) = literal_body_end(out, index) {
+                if end > out.len() {
+                    return false;
+                }
+                index = end;
+                start = end;
+                continue;
+            }
+        }
+        if out[index] == b'\n' {
+            if line_is_store(&out[start..index]) {
+                return true;
+            }
+            index += 1;
+            start = index;
+            continue;
+        }
+        index += 1;
+    }
+    start < out.len() && line_is_store(&out[start..])
+}
+
+fn line_is_store(line: &[u8]) -> bool {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.ends_with(b" NO store")
+}
+
+fn literal_body_end(out: &[u8], start: usize) -> Option<usize> {
+    let bytes = &out[start..];
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let mut index = 1;
+    if index >= bytes.len() || !bytes[index].is_ascii_digit() {
+        return None;
+    }
+    let mut length: usize = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        let digit = usize::from(bytes[index] - b'0');
+        length = length.checked_mul(10)?.checked_add(digit)?;
+        index += 1;
+    }
+    if index < bytes.len() && bytes[index] == b'+' {
+        index += 1;
+    }
+    if index + 2 >= bytes.len()
+        || bytes[index] != b'}'
+        || bytes[index + 1] != b'\r'
+        || bytes[index + 2] != b'\n'
+    {
+        return None;
+    }
+    let body = start + index + 3;
+    body.checked_add(length)
 }
 
 enum Chunk {
@@ -481,7 +684,16 @@ impl Drop for Open {
 
 #[cfg(test)]
 mod tests {
-    use super::off_runtime;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use peekbox_imap::Session;
+    use peekbox_metrics::Metrics;
+    use peekbox_store::MemoryStore;
+    use tokio::net::TcpListener;
+
+    use super::{note_store, off_runtime, pull_accepts, push_session, CommandSpan};
 
     #[tokio::test]
     async fn store_work_can_block_on() {
@@ -493,5 +705,172 @@ mod tests {
         })
         .await;
         assert_eq!(value, Some(7));
+    }
+
+    #[tokio::test]
+    async fn one_accept_error_does_not_stop_the_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_task = Arc::clone(&calls);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_task = Arc::clone(&hits);
+        let task = tokio::spawn(async move {
+            pull_accepts(
+                || {
+                    let calls_task = Arc::clone(&calls_task);
+                    let listener = &listener;
+                    async move {
+                        if calls_task.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return Err(std::io::Error::from(
+                                std::io::ErrorKind::ConnectionAborted,
+                            ));
+                        }
+                        listener.accept().await.map(|(tcp, _)| tcp)
+                    }
+                },
+                &mut stop_rx,
+                "tls",
+                |_| {
+                    hits_task.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .await;
+        });
+        let _client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let wait = async {
+            while hits.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("accept error stopped the listener");
+        let _ = stop_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stop")
+            .expect("join");
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_accept_loop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            pull_accepts(
+                || {
+                    let listener = &listener;
+                    async move { listener.accept().await.map(|(tcp, _)| tcp) }
+                },
+                &mut stop_rx,
+                "plain",
+                |_| {},
+            )
+            .await;
+        });
+        stop_tx.send(true).expect("stop");
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stop")
+            .expect("join");
+    }
+
+    #[tokio::test]
+    async fn push_records_each_pipelined_command() {
+        let metrics = Arc::new(Metrics::new());
+        let session = Session::authenticated(MemoryStore::new(""), vec!["ada".to_owned()]);
+        let mut span = CommandSpan::new();
+        let (_session, _out) = push_session(
+            session,
+            b"A1 NOOP\r\nA2 CAPABILITY\r\n".to_vec(),
+            Arc::clone(&metrics),
+            "ada".to_owned(),
+            &mut span,
+        )
+        .await
+        .expect("push");
+        let text = metrics.render();
+        assert_eq!(command_count(&text, "NOOP"), 1, "{text}");
+        assert_eq!(command_count(&text, "CAPABILITY"), 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn push_records_a_split_command() {
+        let metrics = Arc::new(Metrics::new());
+        let session = Session::authenticated(MemoryStore::new(""), vec!["ada".to_owned()]);
+        let mut span = CommandSpan::new();
+        let (session, _) = push_session(
+            session,
+            b"A1 NOO".to_vec(),
+            Arc::clone(&metrics),
+            "ada".to_owned(),
+            &mut span,
+        )
+        .await
+        .expect("push");
+        assert_eq!(command_count(&metrics.render(), "NOOP"), 0);
+        let (session, _) = push_session(
+            session,
+            b"P\r\nA2 CAPABILITY\r\n".to_vec(),
+            Arc::clone(&metrics),
+            "ada".to_owned(),
+            &mut span,
+        )
+        .await
+        .expect("push");
+        let text = metrics.render();
+        assert_eq!(command_count(&text, "NOOP"), 1, "{text}");
+        assert_eq!(command_count(&text, "CAPABILITY"), 1, "{text}");
+        let _ = session;
+    }
+
+    #[test]
+    fn note_store_ignores_a_body_line() {
+        let metrics = Metrics::new();
+        let body = b"x {1}\r\nY NO store\r\n";
+        let mut out = format!("* 1 FETCH (BODY[] {{{}}}\r\n", body.len()).into_bytes();
+        out.extend_from_slice(body);
+        out.extend_from_slice(b")\r\nA1 OK fetch\r\n");
+        note_store(&metrics, &out, "ada");
+        let text = metrics.render();
+        assert!(!text.contains("type=\"store\""), "{text}");
+    }
+
+    #[test]
+    fn note_store_counts_a_server_reply() {
+        let metrics = Metrics::new();
+        note_store(&metrics, b"* NO store\r\nA1 NO store\r\n", "ada");
+        let text = metrics.render();
+        assert!(
+            text.contains("peekbox_errors_total{type=\"store\",account=\"ada\"} 1\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn note_store_counts_a_reply_after_a_body() {
+        let metrics = Metrics::new();
+        let body = b"A1 NO store\r\n";
+        let mut out = format!("* 1 FETCH (BODY[] {{{}}}\r\n", body.len()).into_bytes();
+        out.extend_from_slice(body);
+        out.extend_from_slice(b")\r\nA2 NO store\r\n");
+        note_store(&metrics, &out, "ada");
+        let text = metrics.render();
+        assert!(
+            text.contains("peekbox_errors_total{type=\"store\",account=\"ada\"} 1\n"),
+            "{text}"
+        );
+    }
+
+    fn command_count(text: &str, name: &str) -> i64 {
+        let key = format!("command=\"{name}\"");
+        text.lines()
+            .find(|line| line.contains("_count{") && line.contains(&key))
+            .and_then(|line| line.rsplit(' ').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
     }
 }
