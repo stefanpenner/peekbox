@@ -269,11 +269,7 @@ impl CommitStore for MemoryStore {
         let hash = key::sha256_hex(bytes);
         let object_key = key::blob_key(&self.prefix, &hash);
         let size = u64::try_from(bytes.len()).map_err(|_| Error::invalid("blob size"))?;
-        match self.head(&object_key)? {
-            Some(found) if found != size => return Err(Error::conflict("blob size differs")),
-            Some(_) => {}
-            None => self.put(&object_key, bytes, false)?,
-        }
+        commit::head_then_put(self, &object_key, bytes, size, "blob size differs")?;
         Ok(hash)
     }
 
