@@ -5,7 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::Error;
 use crate::manifest::Manifest;
 use crate::store::ReadStore;
-use crate::view::{visible_view, RawManifest, VisibleView};
+use crate::view::{read_kept, reader_keeps, RawManifest, VisibleView};
+
+struct Parsed<'a> {
+    key: &'a str,
+    body: &'a [u8],
+    manifest: Manifest,
+}
 
 /// List, load, and build the view. One not-found GET lists again.
 ///
@@ -20,8 +26,9 @@ pub fn mailbox<S: ReadStore + ?Sized>(
     pin: Option<&BTreeSet<String>>,
 ) -> Result<VisibleView, Error> {
     let loaded = load_stable(store, account, mailbox)?;
-    let sizes = blob_sizes(store, &loaded)?;
-    let view = visible_view(account, mailbox, &loaded, &sizes)?;
+    let parsed = parse_bodies(&loaded);
+    let sizes = blob_sizes(store, &parsed)?;
+    let view = read_kept(kept_manifests(account, mailbox, parsed, &sizes))?.view;
     store.note_fork(account, mailbox, view.fork);
     if let Some(pin) = pin {
         let covered = pin
@@ -61,16 +68,28 @@ fn load_once<S: ReadStore + ?Sized>(
     Ok(Some(loaded))
 }
 
-fn blob_sizes<S: ReadStore + ?Sized>(
-    store: &S,
-    loaded: &[RawManifest],
-) -> Result<BTreeMap<String, u64>, Error> {
-    let mut sizes = BTreeMap::new();
+fn parse_bodies(loaded: &[RawManifest]) -> Vec<Parsed<'_>> {
+    let mut parsed = Vec::new();
     for raw in loaded {
         let Ok(manifest) = Manifest::parse(&raw.body) else {
             continue;
         };
-        for entry in &manifest.entries {
+        parsed.push(Parsed {
+            key: &raw.key,
+            body: &raw.body,
+            manifest,
+        });
+    }
+    parsed
+}
+
+fn blob_sizes<S: ReadStore + ?Sized>(
+    store: &S,
+    parsed: &[Parsed<'_>],
+) -> Result<BTreeMap<String, u64>, Error> {
+    let mut sizes = BTreeMap::new();
+    for item in parsed {
+        for entry in &item.manifest.entries {
             if sizes.contains_key(&entry.blob) {
                 continue;
             }
@@ -80,4 +99,163 @@ fn blob_sizes<S: ReadStore + ?Sized>(
         }
     }
     Ok(sizes)
+}
+
+fn kept_manifests(
+    account: &str,
+    mailbox: &str,
+    parsed: Vec<Parsed<'_>>,
+    sizes: &BTreeMap<String, u64>,
+) -> Vec<(String, Manifest)> {
+    parsed
+        .into_iter()
+        .filter(|item| reader_keeps(account, mailbox, item.key, item.body, &item.manifest, sizes))
+        .map(|item| (item.key.to_string(), item.manifest))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::mailbox;
+    use crate::key::{self, blob_key, manifest_key};
+    use crate::manifest::{self, Entry, Kind, Manifest};
+    use crate::memory::MemoryStore;
+    use crate::store::ReadStore;
+    use crate::test_state::state;
+    use crate::uid::synth_uid;
+    use crate::view::{visible_view, RawManifest};
+
+    const ACCOUNT: &str = "a/b";
+    const TOKEN: &str = "x612f62";
+    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    const GONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn entry(id: &str, blob: &str, size: u64) -> Entry {
+        Entry {
+            uid: 1,
+            blob: blob.to_string(),
+            flags: vec!["\\Seen".to_string()],
+            internaldate: "2026-11-27T00:00:00Z".to_string(),
+            size,
+            jmap_id: id.to_string(),
+        }
+    }
+
+    fn manifest(seq: u64, parent: u64, kind: Kind, id: &str, blob: &str, size: u64) -> Manifest {
+        Manifest {
+            v: 1,
+            seq,
+            parent,
+            kind,
+            account: ACCOUNT.to_string(),
+            mailbox: "box".to_string(),
+            uidvalidity: 1,
+            uidnext: 2,
+            jmap_state: Some(state("s1")),
+            entries: vec![entry(id, blob, size)],
+        }
+    }
+
+    fn plant(store: &MemoryStore, manifest: &Manifest, hash: Option<&str>) {
+        let body = manifest.canonical().unwrap();
+        let hash = match hash {
+            Some(hash) => hash.to_string(),
+            None => key::hash16(&body),
+        };
+        let key = manifest_key("", ACCOUNT, "box", manifest.seq, &hash);
+        store.plant(&key, &body);
+    }
+
+    fn plant_at(store: &MemoryStore, key_seq: u64, manifest: &Manifest) {
+        let body = manifest.canonical().unwrap();
+        let hash = key::hash16(&body);
+        let key = manifest_key("", ACCOUNT, "box", key_seq, &hash);
+        store.plant(&key, &body);
+    }
+
+    fn planted() -> MemoryStore {
+        let store = MemoryStore::new("");
+        store.plant(&blob_key("", HELLO), b"hello");
+        plant(&store, &manifest(1, 0, Kind::Snapshot, "A", HELLO, 5), None);
+        plant(&store, &manifest(2, 1, Kind::Confirm, "A", HELLO, 5), None);
+        plant(&store, &manifest(3, 1, Kind::Confirm, "A", HELLO, 5), None);
+        store.plant(
+            &manifest_key("", ACCOUNT, "box", 4, "0123456789abcdef"),
+            b"{",
+        );
+        let mut evil = manifest(5, 0, Kind::Snapshot, "E", HELLO, 5);
+        evil.account = "evil".to_string();
+        plant(&store, &evil, None);
+        plant_at(&store, 7, &manifest(6, 0, Kind::Snapshot, "S", HELLO, 5));
+        plant(&store, &manifest(8, 0, Kind::Snapshot, "B", GONE, 4), None);
+        let mismatch = manifest(9, 0, Kind::Snapshot, "H", HELLO, 5);
+        let body = mismatch.canonical().unwrap();
+        assert_ne!(key::hash16(&body), "fedcba9876543210");
+        plant(&store, &mismatch, Some("fedcba9876543210"));
+        store
+    }
+
+    fn listed(store: &MemoryStore, account: &str) -> Vec<RawManifest> {
+        store
+            .list_manifests(account, "box")
+            .unwrap()
+            .into_iter()
+            .map(|key| {
+                let body = store.load_manifest(&key).unwrap().unwrap();
+                RawManifest { key, body }
+            })
+            .collect()
+    }
+
+    fn head_sizes(store: &MemoryStore, raws: &[RawManifest]) -> BTreeMap<String, u64> {
+        let mut sizes = BTreeMap::new();
+        for raw in raws {
+            let Ok(manifest) = Manifest::parse(&raw.body) else {
+                continue;
+            };
+            for row in &manifest.entries {
+                if sizes.contains_key(&row.blob) {
+                    continue;
+                }
+                if let Some(size) = store.head_blob(&row.blob).unwrap() {
+                    sizes.insert(row.blob.clone(), size);
+                }
+            }
+        }
+        sizes
+    }
+
+    #[test]
+    fn mailbox_parses_each_stored_body_once() {
+        assert_eq!(key::path_id(ACCOUNT), key::path_id(TOKEN));
+        let store = planted();
+        let raws = listed(&store, ACCOUNT);
+        let expected = visible_view(ACCOUNT, "box", &raws, &head_sizes(&store, &raws)).unwrap();
+        assert!(expected.fork);
+        assert_eq!(expected.entries.len(), 1);
+        assert_eq!(expected.entries[0].jmap_id, "A");
+        assert_eq!(
+            expected.entries[0].uid,
+            synth_uid("A", &BTreeSet::new()).unwrap()
+        );
+        let token_raws = listed(&store, TOKEN);
+        let token_view =
+            visible_view(TOKEN, "box", &token_raws, &head_sizes(&store, &token_raws)).unwrap();
+        assert!(token_view.entries.is_empty());
+
+        manifest::reset_parse_count();
+        let view = mailbox(&store, ACCOUNT, "box", None).unwrap();
+        assert_eq!(manifest::parse_count(), u64::try_from(raws.len()).unwrap());
+        assert_eq!(view, expected);
+
+        manifest::reset_parse_count();
+        let shared = mailbox(&store, TOKEN, "box", None).unwrap();
+        assert_eq!(
+            manifest::parse_count(),
+            u64::try_from(token_raws.len()).unwrap()
+        );
+        assert_eq!(shared, token_view);
+    }
 }

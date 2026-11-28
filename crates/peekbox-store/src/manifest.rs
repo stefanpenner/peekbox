@@ -1,9 +1,29 @@
 //! Mail manifest parse, checks, and canonical JSON.
 
+#[cfg(test)]
+use std::cell::Cell;
+
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::error::Error;
+
+#[cfg(test)]
+thread_local! {
+    static PARSE_COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Clear the parse count on this thread.
+#[cfg(test)]
+pub(crate) fn reset_parse_count() {
+    PARSE_COUNT.with(|count| count.set(0));
+}
+
+/// Return the parse count for this thread.
+#[cfg(test)]
+pub(crate) fn parse_count() -> u64 {
+    PARSE_COUNT.with(Cell::get)
+}
 
 /// Manifest role in a commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +181,8 @@ impl Manifest {
     ///
     /// Returns invalid for bad JSON, unknown fields, or a failed rule.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        #[cfg(test)]
+        PARSE_COUNT.with(|count| count.update(|value| value.saturating_add(1)));
         let raw: RawManifest =
             serde_json::from_slice(bytes).map_err(|_| Error::invalid("manifest json"))?;
         let manifest = raw.into_manifest()?;
