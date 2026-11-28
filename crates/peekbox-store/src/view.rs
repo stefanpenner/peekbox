@@ -54,6 +54,7 @@ pub(crate) struct ChainRead {
 /// The wire uid is [`synth_uid`] of that id. A confirm stamp shares its parent with the next data
 /// manifest. Fork counts confirmed manifests, so that pair is not a fork.
 /// Two complete confirm manifests that share a parent are a fork.
+/// A confirmed ancestor of the newest snapshot is not a fork.
 /// On one chain, a later confirmed manifest supplies flags and the internal date.
 /// Blob and size stay on the first key. A shared parent keeps the lowest key flags.
 ///
@@ -319,10 +320,34 @@ fn shared_fork_ids(loaded: &[Loaded]) -> BTreeSet<String> {
         .collect()
 }
 
+fn ancestor_keys(confirmed: &[Loaded]) -> BTreeSet<&str> {
+    let Some(start) = newest_snapshot(confirmed) else {
+        return BTreeSet::new();
+    };
+    let mut keys = BTreeSet::new();
+    let mut pending = vec![start.manifest.parent];
+    let mut seen = BTreeSet::new();
+    while let Some(parent) = pending.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        for item in confirmed {
+            if item.manifest.seq != parent {
+                continue;
+            }
+            if keys.insert(item.key.as_str()) {
+                pending.push(item.manifest.parent);
+            }
+        }
+    }
+    keys
+}
+
 fn off_chain(confirmed: &[Loaded], chain: &[String]) -> bool {
-    confirmed
-        .iter()
-        .any(|item| !chain.iter().any(|key| key == &item.key))
+    let ancestors = ancestor_keys(confirmed);
+    confirmed.iter().any(|item| {
+        !ancestors.contains(item.key.as_str()) && !chain.iter().any(|key| key == &item.key)
+    })
 }
 
 fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
@@ -710,6 +735,36 @@ mod tests {
         assert!(got.fork);
         assert_eq!(got.entries[0].flags, vec!["\\Seen".to_string()]);
         assert_eq!(got.entries[0].blob, HELLO);
+    }
+
+    #[test]
+    fn a_confirmed_parent_snapshot_is_not_a_fork() {
+        let parent = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
+        let child = manifest(
+            2,
+            1,
+            Kind::Snapshot,
+            Some("s2"),
+            vec![entry(1, "A"), entry(2, "B")],
+            3,
+        );
+        let stamp = manifest(
+            3,
+            2,
+            Kind::Confirm,
+            Some("s2"),
+            vec![entry(1, "A"), entry(2, "B")],
+            3,
+        );
+        let got = view(&[raw(&parent), raw(&child), raw(&stamp)]);
+        let mut names: Vec<_> = got
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["A".to_string(), "B".to_string()]);
+        assert!(!got.fork);
     }
 
     #[test]

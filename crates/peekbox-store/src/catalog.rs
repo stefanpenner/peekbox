@@ -628,11 +628,34 @@ fn losing_set<T>(nodes: &[Node<'_, T>], roots: &[usize], chain: &[usize]) -> BTr
     losing
 }
 
+fn ancestor_indexes<T>(nodes: &[Node<'_, T>]) -> BTreeSet<usize> {
+    let Some(start) = newest_snapshot(nodes) else {
+        return BTreeSet::new();
+    };
+    let mut indexes = BTreeSet::new();
+    let mut pending = vec![nodes[start].parent];
+    let mut seen = BTreeSet::new();
+    while let Some(parent) = pending.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        for (index, node) in nodes.iter().enumerate() {
+            if !node.confirmed || node.seq != parent {
+                continue;
+            }
+            if indexes.insert(index) {
+                pending.push(node.parent);
+            }
+        }
+    }
+    indexes
+}
+
 fn off_chain<T>(nodes: &[Node<'_, T>], chain: &[usize]) -> bool {
-    nodes
-        .iter()
-        .enumerate()
-        .any(|(index, node)| node.confirmed && !chain.contains(&index))
+    let ancestors = ancestor_indexes(nodes);
+    nodes.iter().enumerate().any(|(index, node)| {
+        node.confirmed && !ancestors.contains(&index) && !chain.contains(&index)
+    })
 }
 
 fn shared_parent<T>(nodes: &[Node<'_, T>]) -> bool {
@@ -1235,6 +1258,38 @@ mod tests {
         assert!(parse_contact(contacts).is_err());
         let later = br#"{"account":"acct","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"s1","Mailbox":"m1"},"kind":"snapshot","parent":0,"rows":[],"seq":4,"uidvalidity":1,"v":1}"#;
         assert!(parse_list(later).is_ok());
+    }
+
+    #[test]
+    fn a_confirmed_parent_snapshot_is_not_a_fork() {
+        let store = MemoryStore::new("");
+        plant_list(&store, 1, 0, "snapshot", &[row("in", "Inbox")], Some("s1"));
+        plant_list(
+            &store,
+            2,
+            1,
+            "snapshot",
+            &[row("in", "Inbox"), row("sent", "Sent")],
+            Some("s2"),
+        );
+        plant_list(
+            &store,
+            3,
+            2,
+            "confirm",
+            &[row("in", "Inbox"), row("sent", "Sent")],
+            Some("s2"),
+        );
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(
+            loaded
+                .rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("in", "Inbox"), ("sent", "Sent")]
+        );
+        assert!(!loaded.fork);
     }
 
     #[test]
