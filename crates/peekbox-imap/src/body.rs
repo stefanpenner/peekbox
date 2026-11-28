@@ -279,15 +279,29 @@ fn split_addresses(value: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut depth = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    // A comma inside quotes stays in one address. A backslash escapes the next byte.
     for (index, byte) in value.bytes().enumerate() {
-        match byte {
-            b'<' => depth += 1,
-            b'>' if depth > 0 => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(&value[start..index]);
-                start = index + 1;
+        if escaped {
+            escaped = false;
+        } else if quoted {
+            match byte {
+                b'\\' => escaped = true,
+                b'"' => quoted = false,
+                _ => {}
             }
-            _ => {}
+        } else {
+            match byte {
+                b'"' => quoted = true,
+                b'<' => depth += 1,
+                b'>' if depth > 0 => depth -= 1,
+                b',' if depth == 0 => {
+                    parts.push(&value[start..index]);
+                    start = index + 1;
+                }
+                _ => {}
+            }
         }
     }
     parts.push(&value[start..]);
@@ -398,11 +412,112 @@ fn trim_bytes(bytes: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::header_text;
+    use imap_codec::imap_types::core::NString;
+    use imap_codec::imap_types::envelope::Address;
+
+    use super::{envelope, header_text};
+
+    fn shown<'a>(value: &'a NString<'_>) -> &'a [u8] {
+        value.0.as_ref().map_or(b"", AsRef::as_ref)
+    }
+
+    fn assert_address(address: &Address<'_>, name: &str, mailbox: &str, host: &str) {
+        assert_eq!(shown(&address.name), name.as_bytes());
+        assert_eq!(address.adl, NString::NIL);
+        assert_eq!(shown(&address.mailbox), mailbox.as_bytes());
+        assert_eq!(shown(&address.host), host.as_bytes());
+    }
 
     #[test]
     fn a_folded_from_keeps_the_space() {
         let raw = b"From: Ada\r\n Lovelace <ada@example.com>\r\n\r\n";
         assert_eq!(header_text(raw, b"from"), "Ada Lovelace <ada@example.com>");
+    }
+
+    #[test]
+    fn a_quoted_comma_in_from_is_one_address() {
+        let raw = b"From: \"Smith, Ada\" <ada@example.com>\r\n\r\n";
+        let env = envelope(raw).expect("envelope");
+        let from = env.from.first().expect("from");
+        assert_eq!(env.from.len(), 1);
+        assert_address(from, "Smith, Ada", "ada", "example.com");
+        assert_eq!(env.sender.len(), 1);
+        assert_address(&env.sender[0], "Smith, Ada", "ada", "example.com");
+        assert_eq!(env.reply_to.len(), 1);
+        assert_address(&env.reply_to[0], "Smith, Ada", "ada", "example.com");
+    }
+
+    #[test]
+    fn a_quoted_comma_in_sender_and_reply_to_is_one_address() {
+        let raw = b"\
+From: Bob <bob@example.com>\r\n\
+Sender: \"Smith, Ada\" <ada@example.com>\r\n\
+Reply-To: \"Smith, Ada\" <ada@example.com>\r\n\
+\r\n";
+        let env = envelope(raw).expect("envelope");
+        assert_eq!(env.from.len(), 1);
+        assert_address(&env.from[0], "Bob", "bob", "example.com");
+        assert_eq!(env.sender.len(), 1);
+        assert_address(&env.sender[0], "Smith, Ada", "ada", "example.com");
+        assert_eq!(env.reply_to.len(), 1);
+        assert_address(&env.reply_to[0], "Smith, Ada", "ada", "example.com");
+    }
+
+    #[test]
+    fn two_plain_addresses_still_split() {
+        let raw = b"From: Ada <ada@example.com>, Bob <bob@example.com>\r\n\r\n";
+        let env = envelope(raw).expect("envelope");
+        assert_eq!(env.from.len(), 2);
+        assert_address(&env.from[0], "Ada", "ada", "example.com");
+        assert_address(&env.from[1], "Bob", "bob", "example.com");
+    }
+
+    #[test]
+    fn a_comma_inside_angles_stays_in_one_address() {
+        let raw = b"From: Ada <not,split@example.com>, Bob <bob@example.com>\r\n\r\n";
+        let env = envelope(raw).expect("envelope");
+        assert_eq!(env.from.len(), 2);
+        assert_address(&env.from[0], "Ada", "not,split", "example.com");
+        assert_address(&env.from[1], "Bob", "bob", "example.com");
+    }
+
+    #[test]
+    fn an_escaped_quote_keeps_the_comma_in_one_address() {
+        let raw = b"From: \"Smith\\\", Ada\" <ada@example.com>\r\n\r\n";
+        let env = envelope(raw).expect("envelope");
+        assert_eq!(env.from.len(), 1);
+        assert_address(&env.from[0], "Smith\\\", Ada", "ada", "example.com");
+    }
+
+    #[test]
+    fn a_backslash_outside_quotes_still_splits() {
+        let raw = b"From: Ada <ada@example.com>\\, Bob <bob@example.com>\r\n\r\n";
+        let env = envelope(raw).expect("envelope");
+        assert_eq!(env.from.len(), 2);
+        assert_address(&env.from[0], "Ada", "ada", "example.com");
+        assert_address(&env.from[1], "Bob", "bob", "example.com");
+    }
+
+    #[test]
+    fn a_present_nul_in_a_quoted_name_is_an_error() {
+        let raw = b"From: \"Smith\0, Ada\" <ada@example.com>\r\n\r\n";
+        assert!(envelope(raw).is_err());
+    }
+
+    #[test]
+    fn hostile_address_text_does_not_panic() {
+        let samples: [&[u8]; 8] = [
+            b"From: \r\n\r\n",
+            b"From: \"\r\n\r\n",
+            b"From: \"\\\r\n\r\n",
+            b"From: \"Smith, Ada\r\n\r\n",
+            b"From: <>\r\n\r\n",
+            b"From: Ada <ada@example.com>,\r\n\r\n",
+            b"From: ,,,\r\n\r\n",
+            b"From: \"a\\,b\" <a@b.com>\r\n\r\n",
+        ];
+        for sample in samples {
+            let _ = envelope(sample);
+        }
     }
 }
