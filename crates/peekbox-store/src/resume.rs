@@ -42,6 +42,7 @@ pub enum Resume {
 /// Parents are compared inside one tree. Two trees may both use parent 1. That is not a fork.
 /// A confirm and the next snapshot may share a parent. That pair is one chain.
 /// A delta with that parent and a child is a fork. A delta with no child is not.
+/// A snapshot with no child is not a fork. Two snapshots that each have a child are a fork.
 /// Two confirms that share a parent are a fork.
 ///
 /// # Errors
@@ -151,13 +152,9 @@ fn one_chain(rows: &[&ResumeRow], parent: u64) -> bool {
         }
         match row.kind {
             Kind::Confirm if confirm.is_none() => confirm = Some(*row),
-            Kind::Snapshot if snapshot.is_none() => snapshot = Some(*row),
-            Kind::Delta => {
-                if has_child(row, rows) {
-                    return false;
-                }
-            }
-            Kind::Confirm | Kind::Snapshot => return false,
+            Kind::Snapshot if has_child(row, rows) && snapshot.is_none() => snapshot = Some(*row),
+            Kind::Delta | Kind::Snapshot if !has_child(row, rows) => {}
+            Kind::Confirm | Kind::Snapshot | Kind::Delta => return false,
         }
     }
     match (confirm, snapshot) {
@@ -327,6 +324,33 @@ mod tests {
             row("f", 6, 5, Kind::Confirm, Some("s6")),
         ];
         assert_eq!(sync_state(&rows).unwrap(), Resume::Fork);
+    }
+
+    #[test]
+    fn a_snapshot_with_no_child_is_not_a_fork() {
+        let rows = [
+            row("a", 1, 0, Kind::Snapshot, Some("s1")),
+            row("b", 2, 1, Kind::Confirm, Some("s2")),
+            row("c", 3, 1, Kind::Snapshot, Some("s3")),
+            row("e", 5, 1, Kind::Snapshot, Some("s4")),
+            row("f", 6, 5, Kind::Confirm, Some("s4")),
+        ];
+        match sync_state(&rows).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s4"),
+            other => panic!("expected the highest token, got {other:?}"),
+        }
+
+        let later = [
+            row("a", 1, 0, Kind::Snapshot, Some("s1")),
+            row("b", 2, 1, Kind::Confirm, Some("s2")),
+            row("e", 5, 1, Kind::Snapshot, Some("s4")),
+            row("f", 6, 5, Kind::Confirm, Some("s4")),
+            row("c", 3, 1, Kind::Snapshot, Some("s3")),
+        ];
+        match sync_state(&later).unwrap() {
+            Resume::State(tokens) => assert_eq!(tokens.email(), "s4"),
+            other => panic!("expected the highest token, got {other:?}"),
+        }
     }
 
     fn kind_from(value: &serde_json::Value) -> Kind {
