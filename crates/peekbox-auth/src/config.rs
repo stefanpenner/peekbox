@@ -170,7 +170,12 @@ fn user_ok(user: &RawUser) -> bool {
     name_ok(&user.name)
         && !user.password_hash.is_empty()
         && !user.accounts.is_empty()
-        && user.accounts.iter().all(|account| name_ok(account))
+        && user.accounts.iter().all(|account| account_ok(account))
+}
+
+// The wire name is the account, one slash, and the mailbox.
+fn account_ok(account: &str) -> bool {
+    name_ok(account) && !account.contains('/')
 }
 
 fn name_ok(name: &str) -> bool {
@@ -269,6 +274,19 @@ mod tests {
             assert!(!error.to_string().contains(marker));
             assert!(!format!("{error:?}").contains(marker));
         }
+    }
+
+    #[test]
+    fn rejects_account_id_with_slash() {
+        let plain = sample("http://127.0.0.1:9/introspect")
+            .replace("accounts = [\"ada\", \"shared\"]", "accounts = [\"ab\"]");
+        let directory = Directory::from_toml(&plain).expect("account ab should load");
+        assert_eq!(directory.users()[0].accounts()[0], "ab");
+
+        let slash = sample("http://127.0.0.1:9/introspect")
+            .replace("accounts = [\"ada\", \"shared\"]", "accounts = [\"a/b\"]");
+        let error = Directory::from_toml(&slash).expect_err("account a/b should fail");
+        assert_eq!(error, Error::config());
     }
 
     #[test]
