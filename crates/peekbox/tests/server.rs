@@ -104,6 +104,7 @@ async fn client_reads_one_message() {
         .unwrap_or("");
     assert!(fetch.contains(&format!("UID {}", boot.uid)), "{text}");
     assert!(!fetch.contains("\\Seen"), "{fetch}");
+    assert!(text.contains("From: Ada <ada@example.com>"), "{text}");
     let search = tagged_line(&text, "* SEARCH");
     assert!(
         search
