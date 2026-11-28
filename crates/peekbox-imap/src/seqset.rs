@@ -215,7 +215,12 @@ mod tests {
     #[test]
     fn extra_bounds_follow_the_grammar() {
         assert!(parse_set("01").is_none());
-        assert!(parse_set("4294967295").is_some());
+        let max_num = parse_set("4294967295");
+        assert!(max_num.is_some(), "4294967295 parsed as {max_num:?}");
+        let max_span = parse_set("1:4294967295");
+        assert!(max_span.is_some(), "1:4294967295 parsed as {max_span:?}");
+        let star = parse_set("*");
+        assert!(star.is_some(), "* parsed as {star:?}");
         let nasty = [
             "",
             "0",
@@ -224,7 +229,6 @@ mod tests {
             ":1",
             "1,",
             ",",
-            "*",
             "**",
             "1,,2",
             "4294967296",
@@ -234,7 +238,8 @@ mod tests {
             "9999999999999999999999999999999999999999",
         ];
         for text in nasty {
-            let _ = parse_set(text);
+            let parsed = parse_set(text);
+            assert!(parsed.is_none(), "{text} parsed as {parsed:?}");
         }
     }
 }
