@@ -2,14 +2,13 @@
 
 use base64ct::{Base64, Encoding};
 use imap_codec::encode::Encoder;
-use imap_codec::imap_types::auth::AuthMechanism;
 use imap_codec::imap_types::core::Tag;
-use imap_codec::imap_types::response::Capability;
 use imap_codec::imap_types::response::{Code, Data, Greeting, Response, Status};
 use imap_codec::{GreetingCodec, ResponseCodec};
+use peekbox_imap::caps;
 
 pub(crate) fn greeting() -> Vec<u8> {
-    let code = Code::capability(caps()).ok();
+    let code = Code::capability(caps(false, true)).ok();
     match Greeting::ok(code, "peekbox ready") {
         Ok(greeting) => GreetingCodec::new().encode(&greeting).dump(),
         Err(_) => b"* OK peekbox ready\r\n".to_vec(),
@@ -17,7 +16,7 @@ pub(crate) fn greeting() -> Vec<u8> {
 }
 
 pub(crate) fn capability(tag: &Tag<'_>) -> Vec<u8> {
-    match Data::capability(caps()) {
+    match Data::capability(caps(false, true)) {
         Ok(data) => {
             let mut out = encode(&Response::Data(data));
             out.extend(ok(tag, None, "capability"));
@@ -28,7 +27,7 @@ pub(crate) fn capability(tag: &Tag<'_>) -> Vec<u8> {
 }
 
 pub(crate) fn login_ok(tag: &Tag<'_>) -> Vec<u8> {
-    let code = Code::capability(authed_caps()).ok();
+    let code = Code::capability(caps(false, false)).ok();
     ok(tag, code, "login")
 }
 
@@ -80,23 +79,4 @@ fn status<E>(built: Result<Status<'_>, E>, tag: &Tag<'_>, kind: &str, text: &str
 
 fn encode(response: &Response<'_>) -> Vec<u8> {
     ResponseCodec::new().encode(response).dump()
-}
-
-fn caps() -> Vec<Capability<'static>> {
-    let mut caps = authed_caps();
-    caps.push(Capability::Auth(AuthMechanism::Plain));
-    caps.push(Capability::Auth(AuthMechanism::Login));
-    caps.push(Capability::Auth(AuthMechanism::OAuthBearer));
-    caps.push(Capability::Auth(AuthMechanism::XOAuth2));
-    caps
-}
-
-fn authed_caps() -> Vec<Capability<'static>> {
-    vec![
-        Capability::Imap4Rev1,
-        Capability::Idle,
-        Capability::Unselect,
-        Capability::Namespace,
-        Capability::Id,
-    ]
 }

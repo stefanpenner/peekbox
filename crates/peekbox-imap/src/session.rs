@@ -50,6 +50,30 @@ pub struct Session<S> {
     command_names: Vec<&'static str>,
 }
 
+/// Capability names for one socket.
+/// `plain` adds `LOGINDISABLED`.
+/// `before_login` on TLS adds the auth mechanisms.
+/// After login, the list adds neither.
+#[must_use]
+pub fn caps(plain: bool, before_login: bool) -> Vec<Capability<'static>> {
+    let mut caps = vec![
+        Capability::Imap4Rev1,
+        Capability::Idle,
+        Capability::Unselect,
+        Capability::Namespace,
+        Capability::Id,
+    ];
+    if plain {
+        caps.push(Capability::LoginDisabled);
+    } else if before_login {
+        caps.push(Capability::Auth(AuthMechanism::Plain));
+        caps.push(Capability::Auth(AuthMechanism::Login));
+        caps.push(Capability::Auth(AuthMechanism::OAuthBearer));
+        caps.push(Capability::Auth(AuthMechanism::XOAuth2));
+    }
+    caps
+}
+
 impl<S: ReadStore> Session<S> {
     /// A plain session. `LOGIN` is disabled.
     pub fn plain(store: S, accounts: Vec<String>) -> Self {
@@ -137,22 +161,7 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn caps(&self) -> Vec<Capability<'static>> {
-        let mut caps = vec![
-            Capability::Imap4Rev1,
-            Capability::Idle,
-            Capability::Unselect,
-            Capability::Namespace,
-            Capability::Id,
-        ];
-        if self.plain {
-            caps.push(Capability::LoginDisabled);
-        } else if matches!(self.phase, Phase::NotAuth) {
-            caps.push(Capability::Auth(AuthMechanism::Plain));
-            caps.push(Capability::Auth(AuthMechanism::Login));
-            caps.push(Capability::Auth(AuthMechanism::OAuthBearer));
-            caps.push(Capability::Auth(AuthMechanism::XOAuth2));
-        }
-        caps
+        caps(self.plain, matches!(self.phase, Phase::NotAuth))
     }
 }
 
