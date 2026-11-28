@@ -339,6 +339,7 @@ fn needs_auth(body: &CommandBody<'_>) -> bool {
             | CommandBody::Logout
             | CommandBody::Login { .. }
             | CommandBody::Authenticate { .. }
+            | CommandBody::Id { .. }
     )
 }
 

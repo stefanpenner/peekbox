@@ -274,6 +274,17 @@ fn two_accounts_use_account_names() {
 }
 
 #[test]
+fn id_on_a_plain_session_matches_id_reply() {
+    let mut plain = Session::plain(two_mail_store(), vec!["acct".to_string()]);
+    let mut authed = session(two_mail_store());
+    let got = plain.push(b"A1 ID NIL\r\n");
+    let want = authed.push(b"A1 ID NIL\r\n");
+    let text = text_of(&got);
+    assert!(!text.contains("not authenticated"), "{text}");
+    assert_eq!(got, want);
+}
+
+#[test]
 fn id_namespace_and_hostile_bytes() {
     let mut imap = session(two_mail_store());
     must_contain(&cmd(&mut imap, "A1 ID NIL\r\n"), "peekbox");
