@@ -968,6 +968,13 @@ mod tests {
             .expect("list");
     }
 
+    fn commit_mail(store: &MemoryStore, mailbox: &str, token: &str, body: &[u8]) {
+        let state = JmapState::new(token, "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox("acct", mailbox, &[mail_in("A", &[], body)], &state)
+            .expect("mail");
+    }
+
     fn inbox_row() -> MailboxRow {
         MailboxRow {
             id: "inbox".to_string(),
@@ -1054,6 +1061,126 @@ mod tests {
         let other = push(&mut imap, "A3 LIST \"\" \"other/InBoX\"\r\n");
         assert!(other.contains("other/INBOX"), "{other}");
         assert!(!other.contains("acct/INBOX"), "{other}");
+    }
+
+    #[test]
+    fn select_inbox_opens_the_role_not_a_mailbox_named_inbox() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                MailboxRow {
+                    id: "a".to_string(),
+                    name: "INBOX".to_string(),
+                    role: None,
+                },
+                MailboxRow {
+                    id: "z".to_string(),
+                    name: "Real".to_string(),
+                    role: Some(MailboxRole::Inbox),
+                },
+            ],
+        );
+        commit_mail(&store, "a", "s1", b"Subject: X\r\n\r\nOTHER-MAIL\r\n");
+        commit_mail(&store, "z", "s2", b"Subject: Y\r\n\r\nROLE-MAIL\r\n");
+        let mut imap = Session::authenticated(store, accounts());
+        let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        let body = push(&mut imap, "A2 FETCH 1 BODY[]\r\n");
+        assert!(
+            !body.contains("OTHER-MAIL"),
+            "SELECT INBOX returned the named mailbox: {body}"
+        );
+        assert!(body.contains("ROLE-MAIL"), "{body}");
+        let real = push(&mut imap, "A3 SELECT Real\r\n");
+        assert!(!real.contains("no mailbox"), "{real}");
+        assert!(real.contains("[READ-ONLY]"), "{real}");
+        let real_body = push(&mut imap, "A4 FETCH 1 BODY[]\r\n");
+        assert!(real_body.contains("ROLE-MAIL"), "{real_body}");
+        assert!(!real_body.contains("OTHER-MAIL"), "{real_body}");
+        let list = push(&mut imap, "A5 LIST \"\" \"*\"\r\n");
+        let inbox_rows = list
+            .lines()
+            .filter(|line| line.starts_with("* LIST") && line.contains("INBOX"))
+            .count();
+        assert_eq!(inbox_rows, 1, "{list}");
+        assert!(
+            list.contains("* LIST () \"/\" a"),
+            "the named mailbox keeps a selectable name: {list}"
+        );
+        let named = push(&mut imap, "A6 SELECT a\r\n");
+        assert!(!named.contains("no mailbox"), "{named}");
+        let named_body = push(&mut imap, "A7 FETCH 1 BODY[]\r\n");
+        assert!(named_body.contains("OTHER-MAIL"), "{named_body}");
+        assert!(!named_body.contains("ROLE-MAIL"), "{named_body}");
+    }
+
+    #[test]
+    fn select_inbox_opens_the_only_mailbox_named_inbox() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[MailboxRow {
+                id: "box".to_string(),
+                name: "Inbox".to_string(),
+                role: None,
+            }],
+        );
+        commit_mail(&store, "box", "s1", b"Subject: Z\r\n\r\nNAMED-MAIL\r\n");
+        let mut imap = Session::authenticated(store, accounts());
+        let list = push(&mut imap, "A1 LIST \"\" \"*\"\r\n");
+        assert!(list.contains("INBOX"), "{list}");
+        assert!(list.contains("A1 OK"), "{list}");
+        let selected = push(&mut imap, "A2 SELECT INBOX\r\n");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let body = push(&mut imap, "A3 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("NAMED-MAIL"), "{body}");
+        let lower = push(&mut imap, "A4 LIST \"\" \"inbox\"\r\n");
+        assert!(lower.contains("INBOX"), "{lower}");
+        let mixed = push(&mut imap, "A5 LIST \"\" \"InBoX\"\r\n");
+        assert!(mixed.contains("INBOX"), "{mixed}");
+    }
+
+    #[test]
+    fn list_hides_inbox_when_two_named_inboxes_have_no_role() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                MailboxRow {
+                    id: "a".to_string(),
+                    name: "Inbox".to_string(),
+                    role: None,
+                },
+                MailboxRow {
+                    id: "b".to_string(),
+                    name: "INBOX".to_string(),
+                    role: None,
+                },
+            ],
+        );
+        let mut imap = Session::authenticated(store, accounts());
+        let list = push(&mut imap, "A1 LIST \"\" \"*\"\r\n");
+        let inbox_rows = list
+            .lines()
+            .filter(|line| line.starts_with("* LIST") && line.contains("INBOX"))
+            .count();
+        assert_eq!(inbox_rows, 0, "{list}");
+        assert!(list.contains("* LIST () \"/\" a"), "{list}");
+        assert!(list.contains("* LIST () \"/\" b"), "{list}");
+        let selected = push(&mut imap, "A2 SELECT INBOX\r\n");
+        assert!(selected.contains("no mailbox"), "{selected}");
+        let named = push(&mut imap, "A3 SELECT a\r\n");
+        assert!(named.contains("[READ-ONLY]"), "{named}");
+        assert!(!named.contains("no mailbox"), "{named}");
     }
 
     #[test]

@@ -1,12 +1,15 @@
-//! Mailbox wire names.
+//! Wire names for mailboxes. INBOX is one mailbox: the role, or the only name INBOX.
+
+use std::collections::BTreeSet;
 
 use imap_codec::imap_types::mailbox::{ListMailbox, Mailbox};
-use peekbox_store::{Error, MailboxRole, ReadStore};
+use peekbox_store::{Error, MailboxRole, MailboxRow, ReadStore};
 
 pub(crate) struct BoxName {
     pub account: String,
     pub id: String,
     pub wire: String,
+    stored: String,
     pub inbox: bool,
 }
 
@@ -18,36 +21,116 @@ pub(crate) fn list_boxes<S: ReadStore + ?Sized>(
     let mut boxes = Vec::new();
     for account in accounts {
         let list = store.load_mailbox_list(account)?;
-        for row in list.rows {
-            let inbox = row.role == Some(MailboxRole::Inbox);
-            let leaf = if inbox { "INBOX".to_string() } else { row.name };
-            let wire = if multi {
-                format!("{account}/{leaf}")
-            } else {
-                leaf
-            };
-            boxes.push(BoxName {
-                account: account.clone(),
-                id: row.id,
-                wire,
-                inbox,
-            });
-        }
+        boxes.extend(account_boxes(account, list.rows, multi));
     }
     Ok(boxes)
 }
 
 pub(crate) fn find<'a>(boxes: &'a [BoxName], asked: &str) -> Option<&'a BoxName> {
+    let (prefix, last) = split_leaf(asked);
+    if last.eq_ignore_ascii_case("INBOX") {
+        return one(boxes
+            .iter()
+            .filter(|item| item.inbox && split_leaf(&item.wire).0 == prefix));
+    }
     if let Some(hit) = boxes.iter().find(|item| item.wire == asked) {
         return Some(hit);
     }
-    let (prefix, last) = split_leaf(asked);
-    if !last.eq_ignore_ascii_case("INBOX") {
+    one(boxes.iter().filter(|item| item.stored == asked))
+}
+
+fn account_boxes(account: &str, rows: Vec<MailboxRow>, multi: bool) -> Vec<BoxName> {
+    let owner = inbox_owner(&rows);
+    let mut used = reserved_leaves(&rows, owner.as_deref());
+    let mut boxes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let MailboxRow { id, name, .. } = row;
+        let owns = owner.as_deref() == Some(id.as_str());
+        let leaf = if owns {
+            "INBOX".to_string()
+        } else if inbox_name(&name) {
+            free_leaf(&id, &mut used)
+        } else {
+            name.clone()
+        };
+        boxes.push(BoxName {
+            account: account.to_string(),
+            id,
+            wire: join_name(account, &leaf, multi),
+            stored: join_name(account, &name, multi),
+            inbox: owns,
+        });
+    }
+    boxes
+}
+
+fn inbox_owner(rows: &[MailboxRow]) -> Option<String> {
+    if let Some(row) = rows.iter().find(|row| row.role == Some(MailboxRole::Inbox)) {
+        return Some(row.id.clone());
+    }
+    let mut named = rows.iter().filter(|row| inbox_name(&row.name));
+    let first = named.next()?;
+    if named.next().is_some() {
         return None;
     }
-    let mut hits = boxes
-        .iter()
-        .filter(|item| item.inbox && split_leaf(&item.wire).0 == prefix);
+    Some(first.id.clone())
+}
+
+fn reserved_leaves(rows: &[MailboxRow], owner: Option<&str>) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    if owner.is_some() {
+        used.insert("INBOX".to_string());
+    }
+    for row in rows {
+        if !inbox_name(&row.name) {
+            used.insert(row.name.clone());
+        }
+    }
+    used
+}
+
+fn free_leaf(id: &str, used: &mut BTreeSet<String>) -> String {
+    let mut leaf = preferred_leaf(id);
+    while !safe_leaf(&leaf) || used.contains(&leaf) {
+        leaf.push('-');
+    }
+    used.insert(leaf.clone());
+    leaf
+}
+
+fn preferred_leaf(id: &str) -> String {
+    let flat: String = id
+        .bytes()
+        .filter(|byte| safe_byte(*byte))
+        .map(char::from)
+        .collect();
+    if safe_leaf(&flat) {
+        return flat;
+    }
+    "box".to_string()
+}
+
+fn safe_byte(byte: u8) -> bool {
+    (0x21..0x7f).contains(&byte) && !matches!(byte, b'/' | b'*' | b'%' | b'"' | b'\\')
+}
+
+fn safe_leaf(leaf: &str) -> bool {
+    !leaf.is_empty() && !inbox_name(leaf) && leaf.bytes().all(safe_byte)
+}
+
+fn inbox_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("INBOX")
+}
+
+fn join_name(account: &str, leaf: &str, multi: bool) -> String {
+    if multi {
+        format!("{account}/{leaf}")
+    } else {
+        leaf.to_string()
+    }
+}
+
+fn one<'a>(mut hits: impl Iterator<Item = &'a BoxName>) -> Option<&'a BoxName> {
     let first = hits.next()?;
     hits.next().is_none().then_some(first)
 }
