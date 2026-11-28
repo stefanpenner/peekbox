@@ -274,12 +274,10 @@ impl Gate {
         mode: LiteralMode,
     ) -> Action {
         let Some(parsed) = wire::owned_tag(tag) else {
-            self.buffer = buffer;
-            return Action::Out(wire::untagged_bad("literal"));
+            return self.missed_untagged(buffer);
         };
-        let Some(at) = literal_at(&buffer, length) else {
-            self.buffer = buffer;
-            return Action::Out(wire::bad(&parsed, "literal"));
+        let Some(at) = peekbox_imap::literal_header_end(&buffer, length) else {
+            return self.missed_literal(buffer, &parsed);
         };
         let need = usize::try_from(length).unwrap_or(usize::MAX);
         let have = buffer.len().saturating_sub(at);
@@ -299,6 +297,28 @@ impl Gate {
             wire::bad(&parsed, "literal")
         };
         Action::Out(out)
+    }
+
+    fn missed_literal(&mut self, mut buffer: Vec<u8>, tag: &Tag<'_>) -> Action {
+        let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
+            self.buffer = buffer;
+            return Action::Need;
+        };
+        buffer.drain(..=nl);
+        self.buffer = buffer;
+        self.notes.push(Note::Fail(Fail::Parse));
+        Action::Out(wire::bad(tag, "literal"))
+    }
+
+    fn missed_untagged(&mut self, mut buffer: Vec<u8>) -> Action {
+        let Some(nl) = buffer.iter().position(|byte| *byte == b'\n') else {
+            self.buffer = buffer;
+            return Action::Need;
+        };
+        buffer.drain(..=nl);
+        self.buffer = buffer;
+        self.notes.push(Note::Fail(Fail::Parse));
+        Action::Out(wire::untagged_bad("literal"))
     }
 
     fn fail_line(&mut self, buffer: Vec<u8>) -> Action {
@@ -549,22 +569,45 @@ fn prefix_is_write(prefix: &[u8]) -> bool {
     is_write(&rest)
 }
 
-fn literal_at(buffer: &[u8], length: u32) -> Option<usize> {
-    let sync = format!("{{{length}}}\r\n");
-    let plus = format!("{{{length}+}}\r\n");
-    let sync_at = find_bytes(buffer, sync.as_bytes()).map(|at| at + sync.len());
-    let plus_at = find_bytes(buffer, plus.as_bytes()).map(|at| at + plus.len());
-    match (sync_at, plus_at) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (Some(at), None) | (None, Some(at)) => Some(at),
-        (None, None) => None,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use peekbox_auth::Directory;
 
-fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return None;
+    use super::Gate;
+
+    fn gate() -> Gate {
+        let directory = Directory::from_toml(
+            "introspection_url = \"http://127.0.0.1:9/introspect\"\n\
+             client_id = \"peekbox\"\n\
+             client_secret_file = \"/tmp/peekbox-secret\"\n\
+             \n\
+             [[users]]\n\
+             name = \"ada\"\n\
+             password_hash = \"hash\"\n\
+             accounts = [\"ada\"]\n",
+        )
+        .expect("directory");
+        Gate::new(directory)
     }
-    hay.windows(needle.len())
-        .position(|window| window == needle)
+
+    #[test]
+    fn login_gate_padded_literal_discards_the_body() {
+        let mut padded = gate();
+        let mut plain = gate();
+        let padded_bad = padded.push(b"A1 LOGIN ada {05+}\r\n");
+        let plain_bad = plain.push(b"A1 LOGIN ada {5+}\r\n");
+        assert!(padded_bad.len() < 8192, "{}", padded_bad.len());
+        assert_eq!(padded_bad, plain_bad);
+        let next = String::from_utf8_lossy(&padded.push(b"helloA3 NOOP\r\n")).into_owned();
+        assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+        assert_eq!(
+            next,
+            String::from_utf8_lossy(&plain.push(b"helloA3 NOOP\r\n"))
+        );
+
+        let mut append = gate();
+        let text = String::from_utf8_lossy(&append.push(b"A1 APPEND INBOX {05+}\r\n")).into_owned();
+        assert!(text.contains("A1 NO"), "{text}");
+        assert!(text.contains("READ-ONLY"), "{text}");
+    }
 }

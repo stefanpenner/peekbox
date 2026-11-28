@@ -246,24 +246,20 @@ impl<S: ReadStore> Session<S> {
         length: u32,
         mode: LiteralMode,
     ) -> Step {
-        let Some(hit) = literal_at(&buffer, length) else {
+        let Some(at) = literal_header_end(&buffer, length) else {
             return self.missed_literal(buffer, tag);
         };
         let need = usize::try_from(length).unwrap_or(usize::MAX);
-        let have = buffer.len().saturating_sub(hit.end);
-        // Discard on a short padded header would eat the next command.
-        if hit.padded && mode != LiteralMode::Sync && have < need {
-            return self.missed_literal(buffer, tag);
-        }
-        let write = prefix_is_write(&buffer[..hit.end]);
+        let have = buffer.len().saturating_sub(at);
+        let write = prefix_is_write(&buffer[..at]);
         // A sync literal waits for `+`. A tagged reject must not eat the next command.
         if mode == LiteralMode::Sync {
-            self.buffer = buffer[hit.end..].to_vec();
+            self.buffer = buffer[at..].to_vec();
         } else if have < need {
             self.discard = need - have;
             self.buffer.clear();
         } else {
-            self.buffer = buffer[hit.end + need..].to_vec();
+            self.buffer = buffer[at + need..].to_vec();
         }
         let out = if write {
             wire::no(tag, Some(Code::ReadOnly), "read-only")
@@ -838,28 +834,24 @@ fn prefix_is_write(prefix: &[u8]) -> bool {
     is_write(&rest)
 }
 
-struct LiteralAt {
-    end: usize,
-    padded: bool,
-}
-
-fn literal_at(buffer: &[u8], length: u32) -> Option<LiteralAt> {
+/// End offset of `{length}` or `{length+}` with the codec's leading zeros.
+///
+/// `{15+}` is not length 5.
+#[must_use]
+pub fn literal_header_end(buffer: &[u8], length: u32) -> Option<usize> {
     let mut index = 0;
     while index < buffer.len() {
         let rel = buffer[index..].iter().position(|byte| *byte == b'{')?;
         let open = index + rel;
-        if let Some(hit) = header_at(&buffer[open..], length) {
-            return Some(LiteralAt {
-                end: open + hit.end,
-                padded: hit.padded,
-            });
+        if let Some(len) = header_len(&buffer[open..], length) {
+            return Some(open + len);
         }
         index = open + 1;
     }
     None
 }
 
-fn header_at(bytes: &[u8], length: u32) -> Option<LiteralAt> {
+fn header_len(bytes: &[u8], length: u32) -> Option<usize> {
     if bytes.first() != Some(&b'{') {
         return None;
     }
@@ -870,11 +862,9 @@ fn header_at(bytes: &[u8], length: u32) -> Option<LiteralAt> {
         value = value.checked_mul(10)?.checked_add(digit)?;
         cursor += 1;
     }
-    let digits = cursor - 1;
-    if digits == 0 || value != length {
+    if cursor == 1 || value != length {
         return None;
     }
-    let padded = digits > 1 && bytes.get(1) == Some(&b'0');
     if bytes.get(cursor) == Some(&b'+') {
         cursor += 1;
     }
@@ -885,26 +875,24 @@ fn header_at(bytes: &[u8], length: u32) -> Option<LiteralAt> {
     if bytes.get(cursor) != Some(&b'\r') || bytes.get(cursor + 1) != Some(&b'\n') {
         return None;
     }
-    Some(LiteralAt {
-        end: cursor + 2,
-        padded,
-    })
+    Some(cursor + 2)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::literal_at;
+    use super::literal_header_end;
 
     #[test]
     fn a_padded_header_matches_its_length() {
-        let hit = literal_at(b"p024 SEARCH TEXT {05+}\r\n", 5).expect("header");
-        assert_eq!(hit.end, b"p024 SEARCH TEXT {05+}\r\n".len());
-        assert!(hit.padded);
-        assert!(!literal_at(b"{5+}\r\n", 5).expect("plain").padded);
-        assert!(!literal_at(b"{5}\r\n", 5).expect("sync").padded);
-        assert!(literal_at(b"{05}\r\n", 5).expect("padded sync").padded);
-        assert!(literal_at(b"{15+}\r\n", 5).is_none());
-        let body = literal_at(b"TEXT {05+}\r\nhello", 5).expect("body");
-        assert_eq!(&b"TEXT {05+}\r\nhello"[body.end..], b"hello");
+        let line = b"p024 SEARCH TEXT {05+}\r\n";
+        assert_eq!(literal_header_end(line, 5), Some(line.len()));
+        assert_eq!(literal_header_end(b"{5+}\r\n", 5), Some(6));
+        assert_eq!(literal_header_end(b"{5}\r\n", 5), Some(5));
+        assert_eq!(literal_header_end(b"{05}\r\n", 5), Some(6));
+        assert_eq!(literal_header_end(b"{15+}\r\n", 5), None);
+        assert_eq!(literal_header_end(b"{15+}\r\n", 15), Some(7));
+        let body = b"TEXT {05+}\r\nhello";
+        let end = literal_header_end(body, 5).expect("body");
+        assert_eq!(&body[end..], b"hello");
     }
 }

@@ -15,4 +15,4 @@ pub mod reject;
 pub mod section;
 pub mod seqset;
 
-pub use session::{serve_plain, Session};
+pub use session::{literal_header_end, serve_plain, Session};

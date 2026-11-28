@@ -275,15 +275,25 @@ fn a_sync_literal_keeps_the_next_command() {
 }
 
 #[test]
-fn padded_non_sync_literal_returns() {
-    let mut imap = session(two_mail_store());
-    let first = imap.push(b"p024 SEARCH TEXT {05+}\r\n");
-    let text = text_of(&first);
-    assert!(first.len() < 8192, "{}", first.len());
-    must_contain(&text, "p024");
-    must_contain(&text, "BAD");
-    let next = cmd(&mut imap, "A3 NOOP\r\n");
-    must_contain(&next, "A3 OK");
+fn padded_non_sync_literal_discards_the_body() {
+    let mut padded = session(two_mail_store());
+    let mut plain = session(two_mail_store());
+    let padded_bad = padded.push(b"A1 SEARCH TEXT {05+}\r\n");
+    let plain_bad = plain.push(b"A1 SEARCH TEXT {5+}\r\n");
+    assert!(padded_bad.len() < 8192, "{}", padded_bad.len());
+    assert_eq!(padded_bad, plain_bad);
+    let next = text_of(&padded.push(b"helloA3 NOOP\r\n"));
+    assert!(next.lines().any(|line| line.starts_with("A3 OK")), "{next}");
+    assert_eq!(next, text_of(&plain.push(b"helloA3 NOOP\r\n")));
+
+    let mut padded_append = session(two_mail_store());
+    let mut plain_append = session(two_mail_store());
+    let padded_no = padded_append.push(b"A1 APPEND INBOX {05+}\r\n");
+    let plain_no = plain_append.push(b"A1 APPEND INBOX {5+}\r\n");
+    assert_eq!(padded_no, plain_no);
+    let append = text_of(&padded_no);
+    must_contain(&append, "A1 NO");
+    must_contain(&append, "READ-ONLY");
 }
 
 #[test]
