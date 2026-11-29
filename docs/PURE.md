@@ -8,7 +8,7 @@ Version: 1. Date: 2026-11-27.
 
 Function: `peekbox_store::resume::sync_state`.
 
-The input is the complete confirm manifests and the confirmed snapshots for one account. The rule is in `docs/STORAGE.md` under "Sync state".
+The input is the manifests for one account. That set includes confirms, snapshots, and deltas. The candidates are still the complete confirms and the snapshots that have a child. The rule is in `docs/STORAGE.md` under "Sync state".
 
 - An empty input returns none.
 - One `confirm` and one later `snapshot` that share a `parent` are one chain. The result is the highest token.
