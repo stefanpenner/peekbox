@@ -133,7 +133,7 @@ The writer uses this order.
 
 1. Take the account `flock`.
 2. LIST the manifest prefix. Build the previous view with `visible_view`. A missing list means an empty mailbox. `uidvalidity` is 1. `uidnext` is 1.
-3. PUT each new blob that HEAD does not already show with the same size. A different size is an error. HEAD the blob again before the manifest PUT.
+3. PUT each new blob that HEAD does not show. A HEAD result with the same size is not enough. GET the body. The same bytes skip the PUT. Different bytes are a conflict. The stored body stays. A different size is still an error. HEAD the blob again before the manifest PUT.
 4. Build the data manifest with `peekbox_store::merge::merge`. Set `parent` to the previous visible sequence, or 0. Set `seq` to one more than the highest sequence in the LIST, or 1.
 5. PUT the data manifest at its hash key. GET it and compare the bytes.
 6. PUT a confirm manifest. It has the same entries, the same `uidnext`, the same `uidvalidity`, and the batch `jmap_state`. Its `parent` is the data `seq`. Its `seq` is the data `seq` plus 1. GET it and compare the bytes. This PUT is the commit of the entries and of the sync state together.
