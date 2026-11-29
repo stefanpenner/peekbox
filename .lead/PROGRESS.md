@@ -56,6 +56,52 @@ Test count: 121. Store 48. IMAP 26. Auth 27. Metrics 1. Server 19. Fuzz: six tar
 | T15 | s3live `01a22093-f49b-7ab2-a219-d978665f8d4f` | local Garage round trip | landed `68ee465` |
 | T16 | imap-smoke `01a220a7-160b-7401-ad1c-0c14806f0086` | `crates/peekbox/tests/server.rs` | landed `f729e9a` |
 | T17 | c9 `01a220f8-9659-7b50-ae7b-997e264fa58c` | session split, one literal rule, docs | landed `ab2f2b0` |
+| T18 | readme `01a2224d-3346-7d21-ba2d-4a7277fbf232` | `README.md`, `crates/peekbox/tests/readme.rs` | landed `7550bd0` |
+| T19 | store-view `01a22262-97a9-73d2-b43d-6bb9a21ae7fb` | `view.rs`, `commit.rs` | landed `97bfe07c` |
+| T20 | store-catalog `01a22262-97a9-73d2-b43d-6bcc8a6f3a32` | `catalog.rs` | landed `0971b8cd` |
+| T21 | store-path `01a22262-97a9-73d2-b43d-6bdac9ec3a0f` | `key.rs`, `memory.rs`, `s3.rs` | landed `a5c5e038` |
+| T22 | literal `01a22262-97a9-73d2-b43d-6bec438400cf` | `session/bytes.rs`, `tests/read.rs`, `gate.rs` | landed `0dbe2cb2` |
+| T24 | id `01a22262-97a9-73d2-b43d-6bec438400cf` | `command.rs`, `session.rs`, `lib.rs`, `gate.rs`, `tests/read.rs` | landed `25ba09b2` |
+| T25 | prune-ack `01a22262-97a9-73d2-b43d-6bb9a21ae7fb` | `commit.rs`, one memory test | landed `7beeb6ac` |
+| T26 | body-fold `01a222b3-cacf-7ad3-9c2e-42f3de9e12c6` | `body.rs` | landed `60dbe05d` |
+| T27 | serve-p2 `01a222b3-cacf-7ad3-9c2e-43110d32467b` | `serve.rs`, `http.rs`, `session.rs`, `command.rs` | landed `4beb1c2f` |
+| T31 | list-kind `01a222e6-7e6c-7113-8de4-f7c4116ec8a6` | `names.rs`, `command.rs` | landed `413a24a9` |
+| T32 | linear-fork `01a222f1-4abd-7fc3-b007-78f7887bd483` | `view.rs`, `catalog.rs` | landed `a2032f1f` |
+| T33 | idle-select `01a2230d-8454-7a23-b1ba-04a0ecfbc8ed` | `command.rs`, `mail.rs` | landed `c07d9852` |
+| T34 | idle-line `01a2230d-8454-7a23-b1ba-04b5f77eb3f1` | `session/bytes.rs`, `tests/idle_line.rs` | landed `b9237e92` |
+| T38 | idle-literal `01a2230d-8454-7a23-b1ba-04b5f77eb3f1` | `session/bytes.rs`, `tests/idle_literal.rs` | landed `e403ac53` |
+| T39 | serve-literal `01a2232f-5865-7362-9e6c-d3af2b480a97` | `serve.rs` | landed `5c323dec` |
+| T40 | test-state `01a2232f-5865-7362-9e6c-d3b5c7fde2c8` | store test `state` | landed `43491398` |
+| T41 | store-taste `01a2235b-c055-7973-9e05-b08a0efff09b` | `catalog.rs`, `commit.rs`, `merge.rs`, `view.rs` | landed `35c29540` |
+| T49 | catalog-account `01a2235b-c055-7973-9e05-b08a0efff09b` | `catalog.rs` | landed `35b2236c` |
+| T50 | head-put `01a2237d-2e51-7512-b017-b0de021155cd` | `memory.rs`, `s3.rs` | landed `c8e3ccfc` |
+| T51 | catalog-shape `01a223a8-6036-7d53-bc8c-3b1ed6c5a3f9` | `catalog.rs` | landed `b60f2499` |
+| T52 | commit-parse `01a223a8-6036-7d53-bc8c-3b2037cf151a` | `commit.rs`, `view.rs` | landed `9fba4c12` |
+| T53 | resume-borrow `01a223a8-6036-7d53-bc8c-3b3f66770d3a` | `resume.rs` | landed `31096e02` |
+| T56 | resume-fork `01a223a8-6036-7d53-bc8c-3b3f66770d3a` | `resume.rs` | landed `037b2ff6` |
+| T58 | read-once `01a223de-7164-7821-b1ac-0ed901c079a6` | `read.rs` | landed `7ad1d25d` |
+| T59 | serve-len `01a223df-ffcb-7d90-8c12-3be587f6f329` | `serve.rs`, `session/bytes.rs` | landed `6abecf5e` |
+| T60 | blob-bytes `01a223e7-0546-7b22-80c2-de377b8e5ae5` | `commit.rs` | landed `c62a757d` |
+| T61 | spec-chain `01a223e7-0546-7b22-80c2-de4d9a0f3773` | `docs/STORAGE.md`, `spec/` | landed `d6f5f44a` |
+| T62 | names-leaf `01a223e9-2856-7633-b0c3-3a6005c4e923` | `names.rs` | landed `b5ae2283` |
+| T63 | quote-addr `01a223e9-2856-7633-b0c3-3a716466f818` | `body.rs` | landed `9805d74e` |
+| T57 | encode-fail `01a2236d-2e25-73c3-b282-fdbfc51f7cd7` | `body.rs`, `fetch.rs` | landed `70840d46` |
+| T54 | needs-auth `01a223a8-6036-7d53-bc8c-3b4074d526af` | `gate.rs`, `command.rs` | landed `c8ad4b04` |
+| T55 | manifest-prefix `01a223a8-6036-7d53-bc8c-3b5d21e3e1e3` | `store.rs` | landed `9f47ef12` |
+| T42 | server-dead `01a2235e-41e8-7773-9288-2968e55ef6a5` | `session.rs`, `command.rs` | landed `f362a1cc` |
+| T43 | envelope-once `01a2235e-41e8-7773-9288-29700aeb9a2b` | `body.rs` | landed `a298fd4b` |
+| T44 | search-hits `01a2235e-41e8-7773-9288-2980fcc21425` | `search.rs` | landed `57fe7b0e` |
+| T45 | copied-checks `01a2235e-41e8-7773-9288-299bb563d71f` | `config.rs`, `gate.rs`, `wire.rs` | landed `fd292595` |
+| T46 | resume-mailbox `01a22361-f1d5-7433-bff6-e10e0924e41d` | `memory.rs` | landed `5944f23e` |
+| T47 | nul-body `01a2236d-2e25-73c3-b282-fdbfc51f7cd7` | `fetch.rs`, `command.rs` | landed `0e136eea` |
+| T48 | inbox-role `01a2236d-2e25-73c3-b282-fdcae0a98bc4` | `names.rs`, `command.rs` | landed `23f21c24` |
+| T35 | section-nil `01a2230d-8454-7a23-b1ba-04c4ea403edc` | `body.rs`, `fetch.rs` | landed `e966e74e` |
+| T36 | wire-uid `01a22315-c05d-7fe1-bc95-5e908ebcd292` | `view.rs` | landed `c188a505` |
+| T37 | resume-account `01a22315-c05d-7fe1-bc95-5eaeca046645` | `memory.rs` | landed `eaed8033` |
+| T28 | auth-slash `01a222b3-cacf-7ad3-9c2e-4320ea7d6062` | `config.rs` | landed `5ed2540e` |
+| T29 | idle-pin `01a222c4-e3de-7f10-9104-1eb5297185ab` | `session.rs`, `tests/idle_pin.rs` | landed `e97262ae` |
+| T30 | flags-load `01a222c4-e3de-7f10-9104-1ecd4e38c856` | `mail.rs`, `command.rs`, `tests/read.rs` | landed `5755b4d4` |
+| T23 | seqset `01a22262-97a9-73d2-b43d-6bf542678d9a` | `seqset.rs` | landed `036db867` |
 | T9 | pack `01a21fa3-c7fb-7a33-a826-2722651bc522` | Docker, CI, README, license, bench | landed `f7dfd5d` |
 
 An author does not edit a file it does not own. An author does not edit this file. An author does not edit `docs/STORAGE.md`, `docs/PURE.md`, or `docs/IMAP.md`. A conflict with those files is a `BLOCKED` note.
@@ -93,6 +139,79 @@ Land is `git merge --ff-only` by a non-author. If master moves, the author rebas
 - T15 tip `68ee465` is GO. Review `.lead/reviews/s3-tip.md`. Pedantic clippy passed. `git merge --ff-only` landed it. The S3 round trip passed.
 - T16 tip `f729e9a` is GO. Review `.lead/reviews/imap-smoke-tip-2.md`. The reply must contain `From: Ada <ada@example.com>`. `rustcheck --clippy` and pedantic clippy passed. `git merge --ff-only` landed it. C4 is PASS. `curl imap://` did not run.
 - T17 tip `ab2f2b0` is GO. Review `.lead/reviews/c9-tip.md`. The grade has no fail mark. `rustcheck --clippy` and pedantic clippy passed. `git merge --ff-only` landed it. C9 is PASS. C1 through C13 are PASS.
+- Taste store is `.lead/reviews/exhaustive-taste-store.md`. 20 files. 14 leak marks. 1 fail mark. `catalog.rs` walks one chain under two names.
+- Taste server is `.lead/reviews/exhaustive-taste-server.md`. 48 files. 12 leak marks. 4 fail marks. FLAGS still reads every blob. `serve.rs` starts one thread per store call. `wire.rs` repeats the reply encoder.
+- T18 tip `7550bd0` is GO. Review `.lead/reviews/readme-tip.md`. Grade gold. `rustcheck --clippy` passed. No argument prints `peekbox: config`. A missing certificate prints `peekbox: tls`. `git merge --ff-only readme` landed it. The tag stays `v0.1.0`.
+- Store review is NO-GO. File `.lead/reviews/exhaustive-code-review-store.md`. Two P0 marks. The reader keeps the oldest flags. Commit stores the wire uid.
+- Server review is NO-GO. File `.lead/reviews/exhaustive-code-review-server.md`. One P0 mark. A sync literal in the same buffer sends no reply.
+- Hostile-input is NO-GO. File `.lead/reviews/exhaustive-hostile-input.md`. No P0. A non-sync literal body runs as a command.
+- Taste store is `.lead/reviews/exhaustive-taste-store.md`. 14 leak marks. 1 fail mark.
+- Taste server is `.lead/reviews/exhaustive-taste-server.md`. 12 leak marks. 4 fail marks.
+- T19, T20, T21, and T22 are running. Each author has its own worktree. The held P2 files are `body.rs`, `serve.rs`, `http.rs`, `session.rs`, `mail.rs`, `command.rs`, and `crates/peekbox-auth/src/config.rs`.
+- T23 tip `036db867` is GO. Review `.lead/reviews/seqset-tip.md`. The parser did not change. `rustcheck --clippy` passed. `git merge --ff-only seqset` landed it.
+- T19 tip `97bfe07c` is GO. Review `.lead/reviews/store-view-tip.md`. A later confirmed manifest supplies the flags. The stored uid stays the merge uid. `rustcheck --clippy` passed. `git merge --ff-only store-view` landed it. The prune-ack P2 stays open.
+- T21 tip `27411017` is NO-GO. Archive `.lead/archive/store-path-27411017.md`. Restore tip `92e7f813` is GO. Review `.lead/reviews/store-path-tip-3.md`. Rebase tip `a5c5e038`. `path_id("a/b")` is `x612f62`. `rustcheck --clippy` passed. `git merge --ff-only store-path` landed it. A token and that encoding can share one key. jhoard uses the same rule.
+- T22 tip `0dbe2cb2` is GO. Review `.lead/reviews/literal-tip-4.md`. The reply is `line too long`. `rustcheck --clippy` passed in both crates. `git merge --ff-only literal` landed it.
+- T24 tip `25ba09b2` is GO. Review `.lead/reviews/id-tip-2.md`. The plain reply matches `id_reply`. The gate reply matches `id_reply`. `rustcheck --clippy` passed in both crates. `git merge --ff-only literal` landed it.
+- T28 tip `72894b71` is GO. Review `.lead/reviews/auth-slash-tip.md`. Rebase tip `5ed2540e`. Account `a/b` fails parse. Account `ab` still parses. `rustcheck --clippy` passed. `git merge --ff-only auth-slash` landed it.
+- T26 tip `18270816` is GO. Review `.lead/reviews/body-fold-tip.md`. Rebase tip `60dbe05d`. The unfolded value is `Ada Lovelace <ada@example.com>`. `rustcheck --clippy` passed. `git merge --ff-only body-fold` landed it.
+- T29 tip `e97262ae` is GO. Review `.lead/reviews/idle-pin-tip.md`. A late byte during IDLE ends the pin. `rustcheck --clippy` passed. `git merge --ff-only idle-pin` landed it.
+- T30 tip `cc7f553d` is GO. Review `.lead/reviews/flags-load-tip.md`. Rebase tip `5755b4d4`. A FLAGS fetch does not call `get_blob`. A BODY fetch still returns `NO store` when the blob fails. `rustcheck --clippy` passed. `git merge --ff-only flags-load` landed it.
+- T27 tip `4beb1c2f` is GO. Review `.lead/reviews/serve-p2-tip-2.md`. `CommandSpan` is gone. A large literal records `NOOP`. One accept error does not stop a listener. `rustcheck --clippy` passed in both crates. `git merge --ff-only serve-p2` landed it.
+- T31 tip `413a24a9` is GO. Review `.lead/reviews/list-kind-tip.md`. The kind at reply time is `Io`. The client text stays `NO store`. `rustcheck --clippy` passed. `git merge --ff-only list-kind` landed it.
+- T32 tip `a2032f1f` is GO. Review `.lead/reviews/linear-fork-tip.md`. A linear chain does not set fork. `rustcheck --clippy` passed. `git merge --ff-only linear-fork` landed it.
+- A fresh review of `a2032f1f` is running. Store review `01a222ff-dc83-7392-9efd-2b5ba5651b62`. Server review `01a222ff-dc83-7392-9efd-2b6f261299f4`. Hostile input `01a222ff-dc83-7392-9efd-2b9c89f84c2a`.
+- Store taste is NO-GO. File `.lead/reviews/exhaustive-taste-store-2.md`. 10 leak marks. 3 fail marks. The mail walk is copied. Head-then-put is copied. Test stub `state` has five copies.
+- Server taste is NO-GO. File `.lead/reviews/exhaustive-taste-server-2.md`. 8 leak marks. 1 fail mark. `serve.rs` parses `{n}` again. `literal_reject` is the one literal rule.
+- Server review is NO-GO. File `.lead/reviews/exhaustive-code-review-server-2.md`. Highest finding is P1. IDLE starts when no mailbox is selected. Four more P1 marks are in that file.
+- Store review is NO-GO. File `.lead/reviews/exhaustive-code-review-store-2.md`. P0: a later key changes the wire uid of `c91ff961dafb8451` from 4033028291 to 2936836857. P1: resume accepts a confirm whose account does not match the key.
+- T33, T34, and T35 fix the server P1 marks. T36 and T37 fix the store P0 and the store P1. Taste fixes wait until those files are free.
+- Hostile-input is NO-GO. File `.lead/reviews/exhaustive-hostile-input-2.md`. Two P1 marks in `bytes.rs`. A literal body runs as FETCH during IDLE. A sync `{0}` inside a non-sync tail does the same. Those repairs wait for the T34 review. The same author gets them.
+- T35 tip `116b95e9` is NO-GO. Review `.lead/reviews/section-nil-tip.md`. Archive `.lead/archive/section-nil-116b95e9.md`. Repair tip `e966e74e` is GO. Review `.lead/reviews/section-nil-tip-2.md`. `BODY[1.MIME]` contains `Content-Type: text/plain`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `e966e74e`.
+- T34 tip `b9237e92` is GO. Review `.lead/reviews/idle-line-tip.md`. A line that is not DONE stays in IDLE. The tag stays `A2`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `b9237e92`.
+- T34 same author gets the two hostile P1 marks in `bytes.rs`. A literal body must not run as FETCH during IDLE. A sync `{0}` inside a non-sync tail must not run the next command.
+- T36 tip `c188a505` is GO. Review `.lead/reviews/wire-uid-tip.md`. Id `c91ff961dafb8451` keeps uid `4033028291`. The new id has uid `2936836857`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `c188a505`. The handoff still names the old code tip `1f7c8013`. That note is stale. The code commit is `6d84902c`.
+- T37 tip `0b4a78e1` is GO. Review `.lead/reviews/resume-account-tip.md`. The token is `s1`. Rebase tip `eaed8033`. Code `3385bd5c`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `eaed8033`.
+- T33 tip `41cae8bd` is GO. Review `.lead/reviews/idle-select-tip.md`. Rebase tip `c07d9852`. Code `c74e4185`. IDLE with no mailbox returns `A1 BAD not selected`. LIST matches INBOX in any ASCII case. Keyword `Seen` does not match `\Seen`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `c07d9852`. The handoff still names code tip `b0bc3a48`. The code commit is `c74e4185`.
+- T38 tip `ccbe760d` is NO-GO. Review `.lead/reviews/idle-literal-tip.md`. Archive `.lead/archive/idle-literal-ccbe760d.md`. Repair tip `dad4fd48` is GO. Review `.lead/reviews/idle-literal-tip-2.md`. Rebase tip `e403ac53`. Code `1af3bd19`. A partial `{0` stays in the buffer. The next push does not return the mail. `A4 NOOP` returns `A4 OK noop`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `e403ac53`.
+- T39 tip `5c323dec` is GO. Review `.lead/reviews/serve-literal-tip.md`. `literal_body_end` is gone. `serve.rs` does not parse `{n}`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `5c323dec`. The handoff names the old code tip `18d12c36`. The code commit is `dcbbf94f`.
+- Store taste of `5c323dec` is NO-GO. Review `.lead/reviews/exhaustive-taste-store-3.md`. 22 files. Six leaks. The state stub has one body. T41 removes the dropped copies.
+- Server taste of `5c323dec` is NO-GO. Review `.lead/reviews/exhaustive-taste-server-3.md`. 37 files. `literal_reject` is the only `{n}` rule. Leaks remain in config, gate, wire, envelope, and search. The test Policy stub is a fail.
+- Store review of `5c323dec` is NO-GO. Review `.lead/reviews/exhaustive-code-review-store-3.md`. Two P0 marks. A list or contact body whose account does not match the key becomes token `evil`. That repair waits. T41 owns `catalog.rs`. A mail body whose mailbox does not match the key becomes token `evil`. T46 owns `memory.rs`. The wire uid stays `4033028291`. The server review and hostile input are still running.
+- T43 tip `a298fd4b` is GO. Review `.lead/reviews/envelope-once-tip.md`. ENVELOPE parses the header block one time. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `a298fd4b`.
+- Server review of `5c323dec` is NO-GO. Review `.lead/reviews/exhaustive-code-review-server-3.md`. Two P0 marks. `SELECT INBOX` can open a mailbox that is not the role inbox. `FETCH BODY[]` is NIL when the bytes contain NUL. A mailbox named Inbox with no role is a P1. T48 owns the INBOX role.
+- T47 is blocked. `NString` cannot store a NUL byte. `fetch.rs:120` builds that `NString`. `Literal` panics on a NUL byte. The reply must be a store error, not NIL and not OK. `command.rs:287` maps the fetch error to `BAD command unknown`. T48 owns `command.rs`. The NUL repair waits.
+- T42 tip `bc78952b` is in review. Code `0ccebafd`. One test Policy body. The dead IDLE error arm is gone. Reviewer `01a22366-d257-7003-916e-319c98692d8c` writes `.lead/reviews/server-dead-tip.md`.
+- T46 code `ee2c15a3` is in review. Branch tip `9688aab0` adds only the handoff. A mail body whose mailbox does not match the key must not yield token `evil`. Reviewer `01a22367-e679-7642-a3a3-276b2f9b9115` writes `.lead/reviews/resume-mailbox-tip.md`.
+- T44 code `cd7d0a5c` is GO. Review `.lead/reviews/search-hits-tip.md`. Rebase tip `57fe7b0e`. Code `9209fc0e`. One search resolves each set one time. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `57fe7b0e`.
+- T46 code `ee2c15a3` is GO. Review `.lead/reviews/resume-mailbox-tip.md`. The token is `s1`. Rebase tip `5944f23e`. Code `6c67a327`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `5944f23e`.
+- T41 tip `bab0ca1c` is GO. Review `.lead/reviews/store-taste-tip.md`. Rebase tip `35c29540`. Code `4ef99051`. The six copies are gone. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `35c29540`. A P2 remains. `memory.rs` and `s3.rs` still repeat the head match. T50 calls `head_then_put`. T49 fixes the list and contact account P0.
+- T42 tip `bc78952b` is GO. Review `.lead/reviews/server-dead-tip.md`. Rebase tip `f362a1cc`. Code `4b9303c2`. One Policy body. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `f362a1cc`.
+- T45 tip `fab227a3` is GO. Review `.lead/reviews/copied-checks-tip.md`. Rebase tip `fd292595`. `url_ok`, `missed_literal`, `reply_line`, and `caps` own the rules. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `fd292595`.
+- T49 tip `476fa38f` is GO. Review `.lead/reviews/catalog-account-tip.md`. Rebase tip `35b2236c`. Code `77022435`. The list token is `s1`. The inbox name is `Inbox`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `35b2236c`.
+- T50 tip `7cb74967` is GO. Review `.lead/reviews/head-put-tip.md`. Rebase tip `c8e3ccfc`. Code `9957587e`. Both `put_blob` functions call `head_then_put`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `c8e3ccfc`.
+- T48 tip `d3a7f4c2` is GO. Review `.lead/reviews/inbox-role-tip.md`. Rebase tip `23f21c24`. Code `3b4e0564`. `SELECT INBOX` returned `ROLE-MAIL`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `23f21c24`.
+- T47 tip `0e136eea` is GO. Review `.lead/reviews/nul-body-tip.md`. Code `a6e75429`. `FETCH BODY[]` of a present message with a NUL byte returns `NO store`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `0e136eea`.
+- Hostile-input of `0e136eea` is GO. Review `.lead/reviews/exhaustive-hostile-input-4.md`. No panic. No loop. `rustcheck --clippy` passed in the three crates with rustc 1.98.1.
+- Store taste of `0e136eea` is NO-GO. Review `.lead/reviews/exhaustive-taste-store-4.md`. 22 files. Three leaks. T51 tip `16c221b3` is GO. Review `.lead/reviews/catalog-shape-tip.md`. P2 is a stale handoff SHA. Rebase tip `b60f2499`. Code `8a4d575f`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `b60f2499`. T52 tip `b8263171` is GO. Review `.lead/reviews/commit-parse-tip.md`. Rebase tip `9fba4c12`. Code `7c6c6613`. One commit path parses each stored body once. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `9fba4c12`. T53 tip `7e76a2fd` is GO. Review `.lead/reviews/resume-borrow-tip.md`. Rebase tip `31096e02`. The result copies only the winning state. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master was `31096e02`.
+- Store review of `0e136eea` is NO-GO. Review `.lead/reviews/exhaustive-code-review-store-4.md`. A linear snapshot chain makes `sync_state` return Fork. The view fork stays false. T56 tip `b8129c2a` is NO-GO. Review `.lead/reviews/resume-fork-tip.md`. Archive `.lead/archive/resume-fork-b8129c2a.md`. A confirmed delta that shares the chain parent returns token `s6`. The view fork is true. The required chain still returns token `s4`. Repair tip `e587bca2` is NO-GO. Review `.lead/reviews/resume-fork-tip-2.md`. Archive `.lead/archive/resume-fork-e587bca2.md`. A snapshot with no child returns Fork. The view fork is false. T56 tip `037b2ff6` is GO. Review `.lead/reviews/resume-fork-tip-3.md`. Code `ec71ff94`. A snapshot with no child returns token `s4`. A confirmed delta returns Fork. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `037b2ff6`. Pass 5 reviews this tip. Pass 4 grades do not cover it.
+- Server review of `0e136eea` is NO-GO. Review `.lead/reviews/exhaustive-code-review-server-4.md`. ENVELOPE maps a present NUL subject to NIL and returns OK. INTERNALDATE for month 13 returns OK and no FETCH line. T57 tip `d23fe161` is GO. Review `.lead/reviews/encode-fail-tip.md`. Two P2 notes only. Rebase tip `70840d46`. Code `c9717201`. A present NUL subject and a bad internal date return `NO store`. `command.rs` stays unchanged. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `70840d46`.
+- Server taste of `0e136eea` is NO-GO. Review `.lead/reviews/exhaustive-taste-server-4.md`. 38 files. T54 tip `df13214e` is GO. Review `.lead/reviews/needs-auth-tip.md`. Rebase tip `c8ad4b04`. Code `35584f2a`. One function owns the pre-auth list. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. T55 tip `9f47ef12` is GO. Review `.lead/reviews/manifest-prefix-tip.md`. `prefix_of` calls `manifest_prefix`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it.
+- README usage stays the short section. Minimal commands and config only. Do not expand it.
+- EX is PASS. Pass 6 reviews master `d6f5f44a`. All five reviews are GO. No leak. No fail. No P0, P1, or P2. Pass 5 grades do not count.
+- Hostile-input of `5c323dec` is GO. Review `.lead/reviews/exhaustive-hostile-input-3.md`. No parser panic. No loop. `rustcheck --clippy` passed in the three crates with rustc 1.98.1. This grade is for `5c323dec` only. A later tip needs a new pass.
+- T40 tip `43491398` is GO. Review `.lead/reviews/test-state-tip.md`. The production diff is empty. One test stub `state` remains. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only` landed it. Master is `43491398`. The other taste leaks wait.
+- T25 tip `7beeb6ac` is GO. Review `.lead/reviews/store-view-tip-2.md`. The confirm returns its ack. `prune_manifests` still returns `Invalid`. `rustcheck --clippy` passed with rustc 1.98.1. `git merge --ff-only store-view` landed it.
+- T20 tip `f0df99fd` is NO-GO. Archive `.lead/archive/store-catalog-f0df99fd.md`. Repair tip `0971b8cd` is GO. Review `.lead/reviews/store-catalog-tip-2.md`. The load shows `New`. `rustcheck --clippy` passed. `git merge --ff-only store-catalog` landed it. The linear-snapshot fork bit stays open.
+- T22 tip `bc92b419` is rebased on `036db867`. Reviewer `01a2227b-cd34-7190-922f-9452823fe6db` writes `.lead/reviews/literal-tip.md`. ID before login stays blocked. `id_reply` is private in `command.rs`. No land yet.
+
+ACK-EXHAUSTIVE
+
+The tip is `703a3357`. Prior reviews do not count. The new check is a whole-tree code review, a taste grade for every file, and a hostile-input pass. Every leak and every P0, P1, and P2 must be fixed. The reviews land in `.lead/reviews/exhaustive-*.md`. A code change gets tag `v0.1.1`.
+
+| Id | Check | Status | Evidence |
+| --- | --- | --- | --- |
+| EX | Whole-tree review, taste with no leak, hostile-input | PASS | Tip `d6f5f44a`. Pass 6. Store review `.lead/reviews/exhaustive-code-review-store-6.md`. Server review `.lead/reviews/exhaustive-code-review-server-6.md`. Store taste `.lead/reviews/exhaustive-taste-store-6.md`. Server taste `.lead/reviews/exhaustive-taste-server-6.md`. Hostile-input `.lead/reviews/exhaustive-hostile-input-6.md`. |
 
 DONE
 
@@ -117,3 +236,17 @@ The release binary is a Mach-O arm64 file of 10381808 bytes. The earlier static 
 Not done: `curl imap://` did not run. GitHub Actions has not run yet. A FLAGS fetch still loads every blob. One store read still blocks the socket thread.
 
 Deployment, not applied. Peekbox is not installed on the NAS or on ser9. Garage on the NAS is unchanged. The server needs a bucket, a read-only key, region `garage`, path-style access, a TLS certificate, and the auth secret file. The writer key stays off this server. Port 993 stays off the WAN. ser9 opens only 80 and 443, so 993 on ser9 needs a node firewall change. The NAS can publish 993 without that change. devlayer PR #94 stays the draft `mail-backup` branch. It still plans Dovecot and Maildir. This tag does not edit that PR.
+
+DONE-EXHAUSTIVE
+
+The product tip is `d6f5f44a`. Tag `v0.1.1` points at that commit. Tag `v0.1.0` stays `703a3357`.
+
+Pass 6 is GO. No leak. No fail. No P0, P1, or P2.
+
+- `.lead/reviews/exhaustive-code-review-store-6.md`
+- `.lead/reviews/exhaustive-code-review-server-6.md`
+- `.lead/reviews/exhaustive-taste-store-6.md`
+- `.lead/reviews/exhaustive-taste-server-6.md`
+- `.lead/reviews/exhaustive-hostile-input-6.md`
+
+Store tests on that tip: 92 passed. IMAP tests on that tip: 100 passed. The README usage section stays short. jhoard is not tagged and not pushed.
