@@ -1,6 +1,12 @@
 /- `syncState` is `peekbox_store::resume::sync_state`.
    A confirm is a candidate only when its parent is complete in the input
-   and `parent < seq`. A fork result has no token. -/
+   and `parent < seq`. A fork result has no token.
+   One confirm and one later snapshot that has a child may share a parent.
+   That pair is one chain. Resume returns the highest token.
+   A snapshot or a delta with no child is not a fork.
+   A delta that has a child on that parent is a fork.
+   A second snapshot that has a child is a fork.
+   A second confirm is a fork. -/
 
 namespace Peekbox
 
@@ -55,9 +61,32 @@ def isCandidate (xs : List SyncRec) (r : SyncRec) : Bool :=
 def candidates (xs : List SyncRec) : List SyncRec :=
   xs.filter (isCandidate xs)
 
-def sharesParent (cands : List SyncRec) : Bool :=
-  cands.any fun a =>
-    decide (2 ≤ (cands.filter fun b => b.parent == a.parent).length)
+def confirmsAt (xs : List SyncRec) (parent : Nat) : List SyncRec :=
+  xs.filter fun m => m.complete && m.parent == parent && m.kind == .confirm
+
+def snapsWithChild (xs : List SyncRec) (parent : Nat) : List SyncRec :=
+  xs.filter fun m =>
+    m.complete && m.parent == parent && m.kind == .snapshot && hasCompleteChild xs m.seq
+
+def deltaWithChild (xs : List SyncRec) (parent : Nat) : Bool :=
+  xs.any fun m =>
+    m.complete && m.parent == parent && m.kind == .delta && hasCompleteChild xs m.seq
+
+/-- One confirm and one later snapshot. A childless row does not count. -/
+def oneChain (xs : List SyncRec) (parent : Nat) : Bool :=
+  let cs := confirmsAt xs parent
+  let ss := snapsWithChild xs parent
+  decide (cs.length = 1) && decide (ss.length = 1) && !deltaWithChild xs parent &&
+    match cs, ss with
+    | c :: _, s :: _ => decide (c.seq < s.seq)
+    | _, _ => false
+
+/-- Two candidates share a parent and that parent is not one chain. -/
+def sharesParent (xs : List SyncRec) : Bool :=
+  let cs := candidates xs
+  cs.any fun a =>
+    decide (2 ≤ (cs.filter fun b => b.parent == a.parent).length)
+      && !oneChain xs a.parent
 
 def lexLt : List Char → List Char → Bool
   | [], [] => false
@@ -80,7 +109,7 @@ def choose (cands : List SyncRec) : Option SyncRec :=
 def chosenCandidate (xs : List SyncRec) : Option SyncRec :=
   let cs := candidates xs
   if cs.isEmpty then none
-  else if sharesParent cs then none
+  else if sharesParent xs then none
   else choose cs
 
 def syncState (xs : List SyncRec) : SyncResult :=
@@ -124,7 +153,7 @@ theorem chosen_mem (xs : List SyncRec) (r : SyncRec) (h : chosenCandidate xs = s
   unfold chosenCandidate at h
   by_cases hempty : (candidates xs).isEmpty
   · simp [hempty] at h
-  · by_cases hshare : sharesParent (candidates xs)
+  · by_cases hshare : sharesParent xs
     · simp [hempty, hshare] at h
     · simp [hempty, hshare] at h
       exact choose_mem _ _ h
@@ -183,12 +212,12 @@ theorem syncState_fork_not_token (xs : List SyncRec) (s : JmapState) :
 
 theorem syncState_shares_parent_fork (xs : List SyncRec)
     (hne : (candidates xs).isEmpty = false)
-    (hshare : sharesParent (candidates xs) = true) : syncState xs = .fork := by
+    (hshare : sharesParent xs = true) : syncState xs = .fork := by
   simp [syncState, chosenCandidate, hne, hshare]
 
 theorem syncState_shares_parent_not_token (xs : List SyncRec) (s : JmapState)
     (hne : (candidates xs).isEmpty = false)
-    (hshare : sharesParent (candidates xs) = true) : syncState xs ≠ .token s := by
+    (hshare : sharesParent xs = true) : syncState xs ≠ .token s := by
   intro h
   have hf := syncState_shares_parent_fork xs hne hshare
   rw [hf] at h
@@ -249,6 +278,70 @@ def resumeConfirmToken : JmapState :=
 theorem resume_confirm_only :
     syncState [resumeParent, resumeConfirm] = .token resumeConfirmToken ∧
     resumeConfirm.parent < resumeConfirm.seq := by
+  decide
+
+def chainRoot : SyncRec :=
+  syncRec ['a'] 1 0 .snapshot ['s', '1'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainConfirm : SyncRec :=
+  syncRec ['b'] 2 1 .confirm ['s', '2'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainSnap : SyncRec :=
+  syncRec ['c'] 3 1 .snapshot ['s', '3'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainStamp : SyncRec :=
+  syncRec ['d'] 4 3 .confirm ['s', '4'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainRows : List SyncRec :=
+  [chainRoot, chainConfirm, chainSnap, chainStamp]
+
+def chainToken : JmapState :=
+  { email := ['s', '4'], mailbox := ['m', '1'], contact := ['c', '1'], address := ['a', '1'] }
+
+/-- One confirm and one later snapshot are one chain. Resume returns the highest token. -/
+theorem chain_returns_highest_token :
+    syncState chainRows = .token chainToken := by
+  decide
+
+def chainSecondConfirm : SyncRec :=
+  syncRec ['e'] 5 1 .confirm ['s', '5'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainSecondSnap : SyncRec :=
+  syncRec ['f'] 6 1 .snapshot ['s', '6'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainSecondChild : SyncRec :=
+  syncRec ['g'] 7 6 .delta [] [] [] []
+
+def chainDelta : SyncRec :=
+  syncRec ['h'] 8 1 .delta [] [] [] []
+
+def chainDeltaChild : SyncRec :=
+  syncRec ['i'] 9 8 .confirm ['s', '9'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainLooseSnap : SyncRec :=
+  syncRec ['j'] 5 1 .snapshot ['s', 'x'] ['m', '1'] ['c', '1'] ['a', '1']
+
+def chainLooseDelta : SyncRec :=
+  syncRec ['k'] 5 1 .delta [] [] [] []
+
+theorem second_confirm_is_fork :
+    syncState (chainRows ++ [chainSecondConfirm]) = .fork := by
+  decide
+
+theorem second_snapshot_is_fork :
+    syncState (chainRows ++ [chainSecondSnap, chainSecondChild]) = .fork := by
+  decide
+
+theorem delta_with_child_is_fork :
+    syncState (chainRows ++ [chainDelta, chainDeltaChild]) = .fork := by
+  decide
+
+theorem childless_snapshot_is_not_fork :
+    syncState (chainRows ++ [chainLooseSnap]) = .token chainToken := by
+  decide
+
+theorem childless_delta_is_not_fork :
+    syncState (chainRows ++ [chainLooseDelta]) = .token chainToken := by
   decide
 
 end Peekbox

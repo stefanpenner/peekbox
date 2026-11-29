@@ -154,8 +154,11 @@ The resume function is `peekbox_store::resume::sync_state`. It reads manifests f
 
 1. A candidate is a complete `confirm` whose parent manifest is complete, or a complete `snapshot` that has a child.
 2. When the candidate set is empty, the result is none. The writer does a full pass.
-3. When two candidates share a `parent`, the result is a fork. The writer stops. The writer does not pick one token and it does not overwrite the other. The fork metric fires.
-4. Otherwise the result is the `jmap_state` on the candidate with the highest `seq`, then the lowest key.
+3. A `snapshot` with no child is not a fork. A `delta` with no child is not a fork.
+4. One `confirm` and one later `snapshot` that has a child may share a `parent`. That pair is one chain. It is not a fork. Resume returns the `jmap_state` on the candidate with the highest `seq`, then the lowest key.
+5. A `delta` that has a child on that chain `parent` is a fork. A second `snapshot` that has a child and shares that `parent` is a fork. A second `confirm` that shares that `parent` is a fork.
+6. On a fork, the writer stops. The writer does not pick one token. The writer does not overwrite the other manifest. The fork metric fires.
+7. Otherwise the result is the `jmap_state` on the candidate with the highest `seq`, then the lowest key.
 
 The state cannot move ahead of durable data. The tokens are inside the confirm object. That object is one PUT. Resume does not read a token from a `delta`. Resume does not read a token from a `confirm` whose parent is missing or incomplete.
 
@@ -163,7 +166,7 @@ A second writer does not replace a confirm key. The second writer creates anothe
 
 The IMAP server ignores `jmap_state`. It still accepts the field when it parses a manifest.
 
-A lost PUT response is resolved with HEAD or GET. Do not send a different body to an existing manifest key.
+A lost PUT response is resolved with HEAD or GET. A lost blob PUT succeeds only when GET returns the same bytes. The same size with different bytes is a conflict. Do not send a different body to an existing manifest key.
 
 ## Read
 
@@ -177,7 +180,7 @@ The function is `peekbox_store::view::visible_view`.
 6. When several confirmed children share a parent, record a fork and follow the lowest key for the flags of a shared `jmap_id`.
 7. The IMAP wire uid of a `jmap_id` is `peekbox_store::uid::synth_uid`. It is a function of that id only. A later manifest, and a lower key that appears later, do not change it. The stored `uid` on one writer chain still follows `merge`. A stored `uid` is not the IMAP wire uid.
 8. `synth_uid` is FNV-1a 32-bit with offset `2166136261` and prime `16777619`, then the high bit is set. A collision with a uid already in the view tries the hash of `jmap_id` plus one trailing NUL, then two NULs, then three. A fourth collision is `UidCollision`.
-9. A fork is also true when two complete manifests share a `parent`, or when `parent` is not the sequence of the previous manifest on this walk.
+9. One `confirm` and one later `snapshot` may share a `parent`. That pair is one chain. The view fork stays false. A `snapshot` with no child is not a fork. A `delta` with no child is not a fork. A `delta` that has a child on that chain `parent` is a fork. A second `snapshot` that has a child and shares that `parent` is a fork. A second `confirm` that shares that `parent` is a fork. A confirmed manifest that is not an ancestor of the newest snapshot and is not on the walk is a fork.
 10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is 1.
 
 The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. Every `jmap_id` visible in `S` stays visible. It keeps the same wire uid.

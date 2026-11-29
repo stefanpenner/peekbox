@@ -11,7 +11,9 @@ Function: `peekbox_store::resume::sync_state`.
 The input is the complete confirm manifests and the confirmed snapshots for one account. The rule is in `docs/STORAGE.md` under "Sync state".
 
 - An empty input returns none.
-- Two candidates with the same `parent` return a fork. The function does not return a token.
+- One `confirm` and one later `snapshot` that share a `parent` are one chain. The result is the highest token.
+- A second `confirm` on that `parent` returns a fork. A second `snapshot` that has a child returns a fork. A `delta` that has a child on that `parent` returns a fork.
+- A fork is not a token.
 - Otherwise it returns the `jmap_state` of the highest `seq`, then the lowest key.
 - A returned confirm has its parent in the input. The parent `seq` is strictly less than the confirm `seq`.
 

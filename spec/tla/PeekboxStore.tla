@@ -172,7 +172,8 @@ Walk(stack) ==
                     e1 |-> m.e1,
                     e2 |-> m.e2,
                     n |-> stack.n + 1,
-                    multi |-> stack.multi \/ Cardinality(ks) > 1 ])
+                    multi |-> stack.multi \/ Cardinality(ks) > 1,
+                    seen |-> stack.seen \cup {m} ])
 
 WalkFrom ==
   IF HasSnap
@@ -180,8 +181,10 @@ WalkFrom ==
               e1 |-> Newest.e1,
               e2 |-> Newest.e2,
               n |-> 0,
-              multi |-> FALSE ])
-  ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0, n |-> 0, multi |-> FALSE ])
+              multi |-> FALSE,
+              seen |-> {Newest} ])
+  ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0,
+              n |-> 0, multi |-> FALSE, seen |-> {} ])
 
 \* Every complete manifest stays visible. A newer snapshot does not hide it.
 Src1 == { m \in VisibleComplete : m.e1 # 0 }
@@ -196,8 +199,22 @@ Wire ==
   [ w1 |-> IF Src1 = {} THEN 0 ELSE Wire1,
     w2 |-> IF Src2 = {} THEN 0 ELSE Wire2 ]
 
+\* A confirmed manifest has a complete child. A confirm stamp has none.
+\* The stamp may share its parent with the next data manifest.
+Confirmed == { m \in VisibleComplete : IsConfirmed(m) }
+
+\* Two confirmed manifests that share a parent are a fork.
+\* The unconfirmed confirm stamp is not in this set.
 ShareParent ==
-  \E a, b \in VisibleComplete : a # b /\ a.parent = b.parent
+  \E a, b \in Confirmed : a # b /\ a.parent = b.parent
+
+\* Two complete confirms that share a parent are a fork.
+ShareConfirm ==
+  \E a, b \in VisibleComplete :
+    /\ a # b
+    /\ a.kind = "confirm"
+    /\ b.kind = "confirm"
+    /\ a.parent = b.parent
 
 \* A snapshot that omits an id from an older complete manifest is a fork.
 SnapOmits ==
@@ -207,13 +224,27 @@ SnapOmits ==
     /\ \/ (old.e1 # 0 /\ snap.e1 = 0)
        \/ (old.e2 # 0 /\ snap.e2 = 0)
 
-AdjMismatch ==
-  \E p, m \in VisibleComplete :
-    /\ KeyLt(p, m)
-    /\ \A q \in VisibleComplete : ~ (KeyLt(p, q) /\ KeyLt(q, m))
-    /\ m.parent # p.seq
+\* Ancestors of the newest snapshot. A confirmed ancestor is not a fork.
+Hits(seq) == { m \in Confirmed : m.seq = seq }
 
-ForkNow == ShareParent \/ AdjMismatch \/ WalkFrom.multi \/ SnapOmits
+A1 == IF HasSnap THEN Hits(Newest.parent) ELSE {}
+A2 == UNION { Hits(a.parent) : a \in A1 }
+A3 == UNION { Hits(a.parent) : a \in A2 }
+A4 == UNION { Hits(a.parent) : a \in A3 }
+A5 == UNION { Hits(a.parent) : a \in A4 }
+A6 == UNION { Hits(a.parent) : a \in A5 }
+Ancestors == A1 \cup A2 \cup A3 \cup A4 \cup A5 \cup A6
+
+\* A confirmed manifest outside the walk and outside the ancestors is a fork.
+OffChain ==
+  \E m \in Confirmed : m \notin WalkFrom.seen /\ m \notin Ancestors
+
+ForkNow ==
+  \/ ShareParent
+  \/ ShareConfirm
+  \/ OffChain
+  \/ WalkFrom.multi
+  \/ SnapOmits
 
 View ==
   [ w1 |-> Wire.w1,
@@ -228,8 +259,13 @@ View ==
 
 (***************************************************************************)
 (* Resume. A candidate is a complete confirm whose parent data is          *)
-(* complete, or a complete snapshot that has a child. Two candidates that  *)
-(* share a parent are a fork. Resume does not pick one of them.            *)
+(* complete, or a complete snapshot that has a child.                      *)
+(* One confirm and one later snapshot that has a child may share a parent. *)
+(* That pair is one chain. Resume returns the highest token.               *)
+(* A snapshot or a delta with no child is not a fork.                      *)
+(* A delta that has a child on that parent is a fork.                      *)
+(* A second snapshot that has a child is a fork.                           *)
+(* A second confirm is a fork. Resume does not return a token for a fork.  *)
 (***************************************************************************)
 
 ParentData(m) ==
@@ -240,8 +276,30 @@ Cand ==
       \/ (m.kind = "confirm" /\ ParentData(m))
       \/ (m.kind = "snapshot" /\ IsConfirmed(m)) }
 
+ConfirmsAt(p) ==
+  { m \in VisibleComplete : m.kind = "confirm" /\ m.parent = p }
+
+SnapsWithChild(p) ==
+  { m \in VisibleComplete :
+      m.kind = "snapshot" /\ m.parent = p /\ IsConfirmed(m) }
+
+DeltasWithChild(p) ==
+  { m \in VisibleComplete :
+      m.kind = "delta" /\ m.parent = p /\ IsConfirmed(m) }
+
+\* One confirm and one later snapshot. A childless row does not count.
+OneChain(p) ==
+  /\ Cardinality(ConfirmsAt(p)) = 1
+  /\ Cardinality(SnapsWithChild(p)) = 1
+  /\ DeltasWithChild(p) = {}
+  /\ (CHOOSE m \in SnapsWithChild(p) : TRUE).seq
+       > (CHOOSE m \in ConfirmsAt(p) : TRUE).seq
+
 CandShare ==
-  \E a, b \in Cand : a # b /\ a.parent = b.parent
+  \E a, b \in Cand :
+    /\ a # b
+    /\ a.parent = b.parent
+    /\ ~ OneChain(a.parent)
 
 ResumePick ==
   CHOOSE m \in Cand :
@@ -641,7 +699,70 @@ BlobsKept ==
   /\ \A i \in Msgs : st.blobEver[i] => st.blobS[i]
 
 ForkDetected ==
-  (ShareParent \/ AdjMismatch) => View.fork
+  (ShareParent \/ ShareConfirm \/ OffChain) => View.fork
+
+\* One root snapshot, its confirm, one later snapshot, and that snapshot's
+\* confirm. A snapshot that omits an id is still a fork. That is separate.
+ChainStays ==
+  \A root, c, s, stamp \in VisibleComplete :
+    (/\ VisibleComplete = {root, c, s, stamp}
+     /\ root.kind = "snapshot"
+     /\ c.kind = "confirm"
+     /\ s.kind = "snapshot"
+     /\ stamp.kind = "confirm"
+     /\ c.parent = root.seq
+     /\ s.parent = root.seq
+     /\ stamp.parent = s.seq
+     /\ c.seq < s.seq
+     /\ ~ SnapOmits
+     /\ ~ ShareParent
+     /\ ~ ShareConfirm
+     /\ ~ OffChain
+     /\ ~ WalkFrom.multi)
+    => /\ View.fork = FALSE
+       /\ Resume.kind = "token"
+       /\ Resume.seq = stamp.seq
+       /\ Resume.tok = stamp.tok
+
+TwoConfirmFork ==
+  (\E a, b \in VisibleComplete :
+      /\ a # b
+      /\ a.kind = "confirm"
+      /\ b.kind = "confirm"
+      /\ a.parent = b.parent)
+    => View.fork = TRUE
+
+TwoConfirmToken ==
+  (\E a, b \in Cand :
+      /\ a # b
+      /\ a.kind = "confirm"
+      /\ b.kind = "confirm"
+      /\ a.parent = b.parent)
+    => Resume.kind = "fork"
+
+TwoSnapFork ==
+  (\E a, b \in Cand :
+      /\ a # b
+      /\ a.kind = "snapshot"
+      /\ b.kind = "snapshot"
+      /\ a.parent = b.parent)
+    => /\ Resume.kind = "fork"
+       /\ View.fork = TRUE
+
+\* The delta poisons resume only when the confirm is still a candidate.
+\* A pruned parent drops that confirm. The view still forks when the
+\* delta and the snapshot are both confirmed.
+DeltaOnChain ==
+  \A p \in 0..MaxSeq :
+    LET cs == ConfirmsAt(p) \cap Cand
+        ss == SnapsWithChild(p)
+        ds == DeltasWithChild(p)
+    IN IF /\ Cardinality(cs) = 1
+          /\ Cardinality(ss) = 1
+          /\ ds # {}
+          /\ (CHOOSE m \in ss : TRUE).seq > (CHOOSE m \in cs : TRUE).seq
+       THEN Resume.kind = "fork" /\ View.fork = TRUE
+       ELSE TRUE
 
 \* cov* is the retained snapshot's message set at prune time.
 \* A pruned manifest's messages are a subset of that set.

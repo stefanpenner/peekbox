@@ -130,8 +130,14 @@ File: `spec/lean/Peekbox/Resume.lean`. Vector: `spec/vectors/resume.json`.
 - `syncState_confirm_parent_present` — a returned confirm has its parent in the input.
 - `syncState_token_chosen` — a token is the state of the chosen record.
 - `syncState_fork_not_token` — a fork is not a token.
-- `syncState_shares_parent_fork` — two candidates with the same parent return a fork.
-- `syncState_shares_parent_not_token` — a shared parent is not turned into a token.
+- `syncState_shares_parent_fork` — a shared parent that is not one chain returns a fork.
+- `syncState_shares_parent_not_token` — that shared parent is not turned into a token.
+- `chain_returns_highest_token` — one confirm and one later snapshot return the highest token.
+- `second_confirm_is_fork` — a second confirm on that parent is a fork.
+- `second_snapshot_is_fork` — a second snapshot that has a child is a fork.
+- `delta_with_child_is_fork` — a delta that has a child on that parent is a fork.
+- `childless_snapshot_is_not_fork` — a snapshot with no child is not a fork.
+- `childless_delta_is_not_fork` — a delta with no child is not a fork.
 - `syncState_nil` — an empty input returns none.
 - `resume_vector` — the sync-state examples in `docs/PURE.md`.
 - `resume_confirm_only` — a lone confirm returns its token and has `parent < seq`.
