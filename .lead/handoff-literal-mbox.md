@@ -2,7 +2,7 @@
 
 Branch: literal-mbox-e2e
 Base: 704691ae9e4c352a991e2eb1d57b5fc4f039fd04
-Code tip: 38bf11cb29d351c9032c38b4bcf12b0c200f086e
+Code tip: a917a3ec1770ba118f4fc346f354335d3232e19d
 This note is the next commit. It does not change the code.
 
 Do not land this branch.
@@ -43,6 +43,10 @@ The server does not skip that length.
 The server sends no `+` for that rejected header.
 This holds for lengths 0, 4, 9, 14, 100, 1024, and 1025.
 A non-synchronizing literal still consumes its body.
+Every complete mailbox argument advances the slot.
+That includes an atom such as `*`.
+A literal after those arguments is rejected.
+It has no body.
 
 ## Tests
 
@@ -58,6 +62,9 @@ Before the same-buffer fix, `A1 SELECT {5}` then `INBOX {100}` and `A2 NOOP` in 
 Before this fix, the same push with `{0}` or `{4}` returned `A1 BAD command unknown` only.
 `{9}` returned `A1 BAD literal` only.
 `{14}`, `{100}`, `{1024}`, and `{1025}` already ran `A2`, because those bodies did not fit.
+Before this fix, `A1 LIST {3}` then `ABC * {0}` and `A2 NOOP` returned `A1 BAD command unknown` only.
+The same LIST form with `{8}` and `A2 STATUS` returned `A1 BAD command unknown` only.
+`*` did not advance the slot.
 
 - `session::command::tests::a_sync_literal_select_opens_eacute`
 - `session::command::tests::a_sync_literal_name_is_accepted_on_each_read_command`
@@ -74,6 +81,8 @@ Before this fix, the same push with `{0}` or `{4}` returned `A1 BAD command unkn
 - `session::command::tests::a_failed_mailbox_command_does_not_run_the_literal_body`
 - `session::command::tests::a_failed_mailbox_command_keeps_the_same_buffer_tail`
 - `session::command::tests::a_rejected_sync_literal_keeps_the_next_command_at_every_length`
+- `session::command::tests::a_list_atom_keeps_the_next_command`
+- `session::command::tests::a_list_atom_keeps_a_following_status`
 - `session::bytes::tests::a_non_sync_header_skips_its_body`
 - `read::padded_non_sync_literal_discards_the_body`
 
@@ -109,7 +118,7 @@ L2     reject_mailbox
 
 | file | isolate | perf | read | note |
 | --- | --- | --- | --- | --- |
-| crates/peekbox-imap/src/session/bytes.rs | ok | ok | ok | One scan accepts the mailbox literal. A rejected sync literal has no body. The next command starts after its header. |
+| crates/peekbox-imap/src/session/bytes.rs | ok | ok | ok | One scan accepts the mailbox literal. Every complete argument advances the slot. A rejected sync literal has no body. |
 | crates/peekbox-imap/src/session.rs | gold | ok | gold | `mailbox_plus` stores the header that already got `+`. |
 | crates/peekbox-imap/src/session/command.rs | — | — | — | Tests only. |
 
