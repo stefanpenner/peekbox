@@ -1468,6 +1468,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_sync_literal_keeps_the_next_command_at_every_length() {
+        let mut missed = Vec::new();
+        for length in [0, 4, 9, 14, 100, 1024, 1025] {
+            let mut imap = Session::authenticated(eacute_store(), accounts());
+            let plus = push(&mut imap, "A1 SELECT {5}\r\n");
+            let reply = push(&mut imap, &format!("INBOX {{{length}}}\r\nA2 NOOP\r\n"));
+            let kept = plus == "+ continue\r\n"
+                && reply.contains("A1 BAD")
+                && reply.contains("A2 OK")
+                && !reply.contains('+');
+            if !kept {
+                missed.push(format!("{length} plus={plus:?} reply={reply:?}"));
+            }
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
     fn a_nul_in_a_mailbox_literal_is_not_a_command() {
         let mut imap = Session::authenticated(eacute_store(), accounts());
         assert_eq!(push(&mut imap, "A1 SELECT {3}\r\n"), "+ continue\r\n");

@@ -500,16 +500,22 @@ fn quoted_len(bytes: &[u8]) -> Option<usize> {
 enum CommandTail {
     /// Index after the CRLF. The bytes after it are the next command.
     Line(usize),
-    /// Index after a literal header whose body is not in the buffer.
-    /// Those bytes are the next command. The body is not read.
+    /// Index after a literal header. The bytes after it are the next command.
+    /// A rejected sync literal has no body.
     Header(usize),
 }
 
 fn command_tail(buffer: &[u8]) -> Option<CommandTail> {
+    let slots = command_open(buffer).map(|open| open.slots).unwrap_or(0);
     let mut index = 0;
+    let mut slot = 0;
     while index < buffer.len() {
         if buffer[index] == b'{' {
             if let Some(header) = header_at(buffer, index) {
+                // A rejected sync literal has no body. Do not skip its length.
+                if header.sync && (slot >= slots || header.length > MAX_MAILBOX_LITERAL) {
+                    return Some(CommandTail::Header(header.end));
+                }
                 let length = usize::try_from(header.length).unwrap_or(usize::MAX);
                 let Some(body_end) = header.end.checked_add(length) else {
                     return Some(CommandTail::Header(header.end));
@@ -518,6 +524,7 @@ fn command_tail(buffer: &[u8]) -> Option<CommandTail> {
                     return Some(CommandTail::Header(header.end));
                 }
                 index = body_end;
+                slot = slot.saturating_add(1);
                 continue;
             }
         }
