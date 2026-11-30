@@ -65,8 +65,16 @@ fn append_fetch(
     names: &[MessageDataItemName<'_>],
 ) -> Result<bool, FetchFail> {
     let mut items = Vec::new();
+    let mut nil_sizes: Vec<(usize, Vec<NonZeroU32>)> = Vec::new();
     let mut store = false;
     for name in names {
+        if let MessageDataItemName::BinarySize { section } = name {
+            if binary_bytes(&mail.raw, section).is_none() {
+                // The codec size is a number. A missing section is NIL, same as BINARY.
+                nil_sizes.push((items.len(), section.to_vec()));
+                continue;
+            }
+        }
         match one_item(mail, name) {
             Ok(item) => items.push(item),
             Err(FetchFail::Item) => store = true,
@@ -74,14 +82,85 @@ fn append_fetch(
             Err(err) => return Err(err),
         }
     }
-    if items.is_empty() {
+    if items.is_empty() && nil_sizes.is_empty() {
         return Ok(store);
     }
-    let Ok(data) = Data::fetch(mail.seq, items) else {
-        return Ok(true);
+    if nil_sizes.is_empty() {
+        let Ok(data) = Data::fetch(mail.seq, items) else {
+            return Ok(true);
+        };
+        out.extend(wire::data_line(data));
+        return Ok(store);
+    }
+    let failed = write_nil_sizes(out, mail.seq, items, &nil_sizes);
+    Ok(store || failed)
+}
+
+fn write_nil_sizes(
+    out: &mut Vec<u8>,
+    seq: u32,
+    items: Vec<MessageDataItem<'_>>,
+    nils: &[(usize, Vec<NonZeroU32>)],
+) -> bool {
+    let Ok(seq_nz) = NonZeroU32::try_from(seq) else {
+        return true;
     };
-    out.extend(wire::data_line(data));
-    Ok(store)
+    let mut body = Vec::new();
+    let mut nil_at = 0;
+    let mut started = false;
+    for (index, item) in items.into_iter().enumerate() {
+        while nil_at < nils.len() && nils[nil_at].0 == index {
+            push_part(&mut body, &mut started, &nil_size_text(&nils[nil_at].1));
+            nil_at += 1;
+        }
+        let Some(inner) = item_body(seq, item) else {
+            return true;
+        };
+        if started {
+            body.push(b' ');
+        }
+        started = true;
+        body.extend(inner);
+    }
+    while nil_at < nils.len() {
+        push_part(&mut body, &mut started, &nil_size_text(&nils[nil_at].1));
+        nil_at += 1;
+    }
+    let mut line = format!("* {seq_nz} FETCH (").into_bytes();
+    line.extend(body);
+    line.extend_from_slice(b")\r\n");
+    out.extend(line);
+    false
+}
+
+fn push_part(body: &mut Vec<u8>, started: &mut bool, text: &str) {
+    if *started {
+        body.push(b' ');
+    }
+    *started = true;
+    body.extend(text.as_bytes());
+}
+
+fn item_body(seq: u32, item: MessageDataItem<'_>) -> Option<Vec<u8>> {
+    let data = Data::fetch(seq, vec![item]).ok()?;
+    let bytes = wire::data_line(data);
+    let prefix = format!("* {seq} FETCH (").into_bytes();
+    if !bytes.starts_with(&prefix) || !bytes.ends_with(b")\r\n") {
+        return None;
+    }
+    Some(bytes[prefix.len()..bytes.len() - 3].to_vec())
+}
+
+fn nil_size_text(section: &[NonZeroU32]) -> String {
+    let mut text = String::from("BINARY.SIZE[");
+    for (index, part) in section.iter().enumerate() {
+        if index > 0 {
+            text.push('.');
+        }
+        text.push_str(&part.get().to_string());
+    }
+    text.push_str("] NIL");
+    text
 }
 
 fn one_item<'a>(
@@ -538,6 +617,37 @@ mod tests {
             !empty.windows(3).any(|window| window == b"NIL"),
             "{empty:?}"
         );
+    }
+
+    #[test]
+    fn a_missing_binary_size_is_nil() {
+        let raw = b"Subject: hi\r\n\r\n";
+        let missing = one_item_lines(
+            raw,
+            MessageDataItemName::BinarySize {
+                section: vec![NonZeroU32::new(2).expect("part")],
+            },
+        )
+        .expect("missing");
+        let missing_text = String::from_utf8_lossy(&missing);
+        assert!(
+            missing_text.contains("BINARY.SIZE[2] NIL"),
+            "{missing_text}"
+        );
+        assert!(!missing_text.contains("NO"), "{missing_text}");
+        let present = one_item_lines(
+            raw,
+            MessageDataItemName::BinarySize {
+                section: Vec::new(),
+            },
+        )
+        .expect("size");
+        let present_text = String::from_utf8_lossy(&present);
+        assert!(
+            present_text.contains(&format!("BINARY.SIZE[] {}", raw.len())),
+            "{present_text}"
+        );
+        assert!(!present_text.contains("NIL"), "{present_text}");
     }
 
     #[test]
