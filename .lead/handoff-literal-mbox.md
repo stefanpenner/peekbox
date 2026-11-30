@@ -2,7 +2,7 @@
 
 Branch: literal-mbox-e2e
 Base: 704691ae9e4c352a991e2eb1d57b5fc4f039fd04
-Code tip: dbf049eba2693414cf0d943ba572dc0c396a5dee
+Code tip: 8134e96bc16f31ce18a9f53005158ccf26f0eee4
 This note is the next commit. It does not change the code.
 
 Do not land this branch.
@@ -35,16 +35,22 @@ The bytes after that header are the next command.
 A non-sync literal after an accepted one still skips its body.
 A failed mailbox command does not run the literal body as a command.
 `fail_line` does not split that body.
+When that failed command and the next command share one buffer, the server returns BAD `literal`.
+The bytes after the rejected header are the next command.
+`discard` stays 0.
+The server sends no `+` for that rejected header.
 
 ## Tests
 
-Before the first fix, `A1 SELECT {5}` returned `A1 BAD literal`.
+Before the accept fix, `A1 SELECT {5}` returned `A1 BAD literal`.
 After that fix, that header returns `+ continue`.
 The next bytes `&AOk-` open that mailbox.
 
-Before this fix, `A2 NOOP` after `X {1025}` returned an empty reply.
+Before the reject-sync fix, `A2 NOOP` after `X {1025}` returned an empty reply.
 `discard` had eaten that command.
-Before this fix, `A1 SELECT {14}` with body `A2 NOOP` and `XXXX {3}` returned `A2 OK noop`.
+Before the body fix, `A1 SELECT {14}` with body `A2 NOOP` and `XXXX {3}` returned `A2 OK noop`.
+Before this fix, `A1 SELECT {5}` then `INBOX {100}` and `A2 NOOP` in one push returned `A1 BAD literal` only.
+`A2` did not run.
 
 - `session::command::tests::a_sync_literal_select_opens_eacute`
 - `session::command::tests::a_sync_literal_name_is_accepted_on_each_read_command`
@@ -59,6 +65,7 @@ Before this fix, `A1 SELECT {14}` with body `A2 NOOP` and `XXXX {3}` returned `A
 - `session::command::tests::a_nul_in_a_mailbox_literal_is_not_a_command`
 - `session::command::tests::a_rejected_sync_literal_after_an_accepted_one_keeps_the_next_command`
 - `session::command::tests::a_failed_mailbox_command_does_not_run_the_literal_body`
+- `session::command::tests::a_failed_mailbox_command_keeps_the_same_buffer_tail`
 - `session::bytes::tests::a_non_sync_header_skips_its_body`
 - `read::padded_non_sync_literal_discards_the_body`
 
@@ -87,13 +94,14 @@ L2     decode_mailbox
 L3       finish_decode
 L4         dispatch core
 L3       fail_mailbox
+L4         command_tail core
 L2     reject_sync
 L2     reject_mailbox
 ```
 
 | file | isolate | perf | read | note |
 | --- | --- | --- | --- | --- |
-| crates/peekbox-imap/src/session/bytes.rs | ok | ok | ok | One scan accepts the mailbox literal. A later sync reject keeps `discard` at 0. |
+| crates/peekbox-imap/src/session/bytes.rs | ok | ok | ok | One scan accepts the mailbox literal. A short literal after a parsed name keeps the tail. `discard` stays 0. |
 | crates/peekbox-imap/src/session.rs | gold | ok | gold | `mailbox_plus` stores the header that already got `+`. |
 | crates/peekbox-imap/src/session/command.rs | — | — | — | Tests only. |
 
