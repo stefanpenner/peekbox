@@ -26,7 +26,7 @@ The greeting is `* OK [CAPABILITY ...] peekbox ready`.
 
 Before login on TLS the list is:
 
-`IMAP4rev1`, `IDLE`, `UNSELECT`, `NAMESPACE`, `ID`, `AUTH=PLAIN`, `AUTH=LOGIN`, `AUTH=OAUTHBEARER`, `AUTH=XOAUTH2`.
+`IMAP4rev1`, `IDLE`, `UNSELECT`, `NAMESPACE`, `ID`, `BINARY`, `BINARY.PEEK`, `AUTH=PLAIN`, `AUTH=LOGIN`, `AUTH=OAUTHBEARER`, `AUTH=XOAUTH2`.
 
 After login, omit every `AUTH=` item. A plain socket uses the same list plus `LOGINDISABLED`, and it omits every `AUTH=` item.
 
@@ -52,7 +52,7 @@ Logs do not contain passwords or tokens.
 
 `SELECT` and `EXAMINE` both return `[READ-ONLY]`. They also return flags, `EXISTS`, `RECENT 0`, `UIDVALIDITY`, and `UIDNEXT`. They do not set `\Recent`.
 
-`FETCH` supports `FLAGS`, `UID`, `INTERNALDATE`, `RFC822.SIZE`, `RFC822`, `RFC822.HEADER`, `RFC822.TEXT`, `ENVELOPE`, `BODY`, `BODYSTRUCTURE`, `BODY[section]`, and `BODY.PEEK[section]`. A `<start.count>` partial uses `peekbox_imap::section::slice_partial`. `UID FETCH` uses the same items.
+`FETCH` supports `FLAGS`, `UID`, `INTERNALDATE`, `RFC822.SIZE`, `RFC822`, `RFC822.HEADER`, `RFC822.TEXT`, `ENVELOPE`, `BODY`, `BODYSTRUCTURE`, `BODY[section]`, `BODY.PEEK[section]`, `BINARY[section]`, and `BINARY.PEEK[section]`. A `<start.count>` partial uses `peekbox_imap::section::slice_partial`. `UID FETCH` uses the same items.
 
 `BODY` does not add `\Seen`. The server cannot write the flag.
 
