@@ -144,17 +144,45 @@ fn number_siblings(rows: &[MailboxRow], leaves: &mut [String]) {
                 .then_with(|| rows[left].id.cmp(&rows[right].id))
         })
     });
+    let mut groups = Vec::new();
     let mut start = 0;
     while start < order.len() {
         let mut end = start + 1;
         while end < order.len() && same_sibling(rows, leaves, order[start], order[end]) {
             end += 1;
         }
-        let base = leaves[order[start]].clone();
-        for (offset, index) in order[start + 1..end].iter().copied().enumerate() {
-            leaves[index] = format!("{base} ({})", offset + 2);
-        }
+        groups.push((start, end));
         start = end;
+    }
+    let mut taken: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+    for &(start, _) in &groups {
+        let parent = rows[order[start]].parent.clone();
+        taken
+            .entry(parent)
+            .or_default()
+            .insert(leaves[order[start]].clone());
+    }
+    for (start, end) in groups {
+        if end <= start + 1 {
+            continue;
+        }
+        let parent = rows[order[start]].parent.clone();
+        let base = leaves[order[start]].clone();
+        let used = taken.entry(parent).or_default();
+        for index in order[start + 1..end].iter().copied() {
+            leaves[index] = next_free(&base, used);
+        }
+    }
+}
+
+fn next_free(base: &str, used: &mut BTreeSet<String>) -> String {
+    let mut number = 2;
+    loop {
+        let candidate = format!("{base} ({number})");
+        number += 1;
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
     }
 }
 

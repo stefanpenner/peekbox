@@ -1385,6 +1385,56 @@ mod tests {
     }
 
     #[test]
+    fn list_uses_the_next_free_number_when_that_leaf_exists() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                MailboxRow {
+                    id: "m".to_string(),
+                    name: "Sent".to_string(),
+                    role: None,
+                    parent: None,
+                },
+                MailboxRow {
+                    id: "a".to_string(),
+                    name: "Sent".to_string(),
+                    role: None,
+                    parent: None,
+                },
+                MailboxRow {
+                    id: "b".to_string(),
+                    name: "Sent (2)".to_string(),
+                    role: None,
+                    parent: None,
+                },
+            ],
+        );
+        commit_mail(&store, "m", "s1", b"Subject: M\r\n\r\nSECOND-SENT\r\n");
+        commit_mail(&store, "b", "s2", b"Subject: B\r\n\r\nTAKEN-TWO\r\n");
+        let mut imap = Session::authenticated(store, accounts());
+        let list = push(&mut imap, "A1 LIST \"\" \"*\"\r\n");
+        let sent_two = list
+            .lines()
+            .filter(|line| line.starts_with("* LIST") && line.contains("Sent (2)"))
+            .count();
+        assert_eq!(sent_two, 1, "{list}");
+        let selected = push(&mut imap, "A2 SELECT \"Sent (3)\"\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        let body = push(&mut imap, "A3 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("SECOND-SENT"), "{body}");
+        assert!(!body.contains("TAKEN-TWO"), "{body}");
+        let taken = push(&mut imap, "A4 SELECT \"Sent (2)\"\r\n");
+        assert!(taken.contains("[READ-ONLY]"), "{taken}");
+        let taken_body = push(&mut imap, "A5 FETCH 1 BODY[]\r\n");
+        assert!(taken_body.contains("TAKEN-TWO"), "{taken_body}");
+        assert!(!taken_body.contains("SECOND-SENT"), "{taken_body}");
+    }
+
+    #[test]
     fn a_sync_literal_select_opens_eacute() {
         let mut imap = Session::authenticated(eacute_store(), accounts());
         let plus = push(&mut imap, "A1 SELECT {5}\r\n");

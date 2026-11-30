@@ -18,7 +18,7 @@ Each command loads one snapshot at the start. The command uses that snapshot unt
 
 A user has a list of account tokens. The server shows only those accounts. A user cannot read another account.
 
-One account uses the mailbox `name` on the wire. `INBOX` matches the row with role `inbox` in any ASCII case. Two or more accounts use `account/name`. The account text is the path token.
+A child name is the parent chain. `INBOX` matches the row with role `inbox` in any ASCII case. Two or more accounts use `account/name`. The account text is the path token.
 
 ## Greeting and capability
 
