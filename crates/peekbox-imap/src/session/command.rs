@@ -1927,6 +1927,28 @@ mod tests {
         assert!(quiet.contains("A5 OK"), "{quiet}");
     }
 
+    #[test]
+    fn the_second_expunge_uses_the_sequence_that_remains() {
+        let store = three_message_store();
+        let mut client = Session::authenticated(store.clone(), accounts());
+        let selected = push(&mut client, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let uid = keep_only(&store, "B");
+        let open = peekbox_store::read_mailbox(&store, "acct", "inbox", None).expect("open");
+        assert_eq!(open.entries.len(), 1);
+        assert_eq!(open.entries[0].uid, uid);
+        let noop = push(&mut client, "A2 NOOP\r\n");
+        let expunged: Vec<_> = noop
+            .lines()
+            .filter(|line| line.contains("EXPUNGE"))
+            .collect();
+        assert_eq!(expunged, ["* 1 EXPUNGE", "* 2 EXPUNGE"], "{noop}");
+        assert!(noop.contains("A2 OK"), "{noop}");
+        let fetched = push(&mut client, "A3 FETCH 1 (UID)\r\n");
+        assert!(fetched.contains(&format!("UID {uid}")), "{fetched}");
+        assert!(fetched.contains("A3 OK"), "{fetched}");
+    }
+
     fn two_message_store() -> MemoryStore {
         let store = open_store();
         commit_rows(&store, "acct", "s0", &[inbox_row()]);
@@ -1965,6 +1987,57 @@ mod tests {
             uidnext: view.uidnext,
             jmap_state: Some(JmapState::new("s9", "m", "c", "a").expect("state")),
             entries: vec![second],
+        };
+        let body = manifest.canonical().expect("body");
+        let key = key::manifest_key("", "acct", "inbox", manifest.seq, &hash16(&body));
+        for old in store.reader_keys() {
+            if old.contains("manifests/") {
+                store.hide_key(&old);
+            }
+        }
+        store.plant(&key, &body);
+        uid
+    }
+
+    fn three_message_store() -> MemoryStore {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        let state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[
+                    mail_in("A", &[], b"Subject: A\r\n\r\nfirst\r\n"),
+                    mail_in("B", &[], b"Subject: B\r\n\r\nsecond\r\n"),
+                    mail_in("C", &[], b"Subject: C\r\n\r\nthird\r\n"),
+                ],
+                &state,
+            )
+            .expect("mail");
+        store
+    }
+
+    fn keep_only(store: &MemoryStore, id: &str) -> u32 {
+        let view = peekbox_store::read_mailbox(store, "acct", "inbox", None).expect("view");
+        let kept = view
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == id)
+            .expect("kept")
+            .clone();
+        let uid = kept.uid;
+        let manifest = Manifest {
+            v: 1,
+            seq: view.seq.saturating_add(2).max(1),
+            parent: 0,
+            kind: Kind::Snapshot,
+            account: "acct".to_string(),
+            mailbox: "inbox".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(JmapState::new("s9", "m", "c", "a").expect("state")),
+            entries: vec![kept],
         };
         let body = manifest.canonical().expect("body");
         let key = key::manifest_key("", "acct", "inbox", manifest.seq, &hash16(&body));

@@ -58,11 +58,11 @@ Logs do not contain passwords or tokens.
 
 `SEARCH` and `UID SEARCH` support set match, flag tests, `NOT`, `OR`, header substring, body substring, date tests, `LARGER`, and `SMALLER`. Substring match is ASCII case-insensitive on the raw header bytes or the raw body bytes. `CHARSET UTF-8` is accepted. Any other charset returns `NO`.
 
-`NOOP` reloads the snapshot and sends `EXISTS` when the count changed. `CHECK` returns `OK` and does not reload. `CLOSE` and `UNSELECT` leave selected state and do not expunge. `LOGOUT` sends `* BYE`, then `OK`, then it closes the socket.
+`NOOP` reloads the snapshot. It sends `EXPUNGE` when a uid leaves. It sends `EXISTS` when the count grows. `CHECK` returns `OK` and does not reload. `CLOSE` and `UNSELECT` leave selected state and do not expunge. `LOGOUT` sends `* BYE`, then `OK`, then it closes the socket.
 
 ## IDLE
 
-`IDLE` sends `+ idling`. The server polls the pointer. The poll wait is `idle_poll_secs` in config. The default is 30. The minimum is 1. A new generation sends `EXISTS` when the count changed. The server does not send `EXPUNGE`. `DONE` ends the idle. The server ends IDLE and the session when the pin age reaches `max_pin_secs`. The default is 86400.
+`IDLE` sends `+ idling`. The server polls the pointer. The poll wait is `idle_poll_secs` in config. The default is 30. The minimum is 1. A new generation sends `EXPUNGE` when a uid leaves. It sends `EXISTS` when the count grows. `DONE` ends the idle. The server ends IDLE and the session when the pin age reaches `max_pin_secs`. The default is 86400.
 
 ## Writes
 
