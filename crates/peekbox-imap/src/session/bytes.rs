@@ -1,6 +1,7 @@
 //! One step of the client byte buffer.
 
 use imap_codec::decode::{CommandDecodeError, Decoder, IdleDoneDecodeError};
+use imap_codec::imap_types::command::Command;
 use imap_codec::imap_types::core::{LiteralMode, Tag};
 use imap_codec::imap_types::response::Code;
 use imap_codec::{CommandCodec, IdleDoneCodec};
@@ -11,6 +12,8 @@ use crate::reject::is_write;
 use crate::wire;
 
 const MAX_LINE: usize = 1024 * 1024;
+/// A longer mailbox literal is not read. `literal_reject` answers it.
+const MAX_MAILBOX_LITERAL: u32 = 1024;
 /// Low 32 bits are body bytes still due. Bit 32 means the command CRLF is still due.
 const CRLF_DUE: usize = 1 << 32;
 
@@ -64,6 +67,7 @@ impl<S: ReadStore> Session<S> {
         if self.buffer.len() > MAX_LINE {
             self.buffer.clear();
             self.discard = 0;
+            self.mailbox_plus = None;
             return Step::Out(wire::untagged_bad("line too long"));
         }
         if waiting || self.buffer.is_empty() {
@@ -102,6 +106,10 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn step_command(&mut self, buffer: Vec<u8>) -> Step {
+        if let Some(wait) = mailbox_literal(&buffer) {
+            return self.step_mailbox(buffer, &wait);
+        }
+        self.mailbox_plus = None;
         let tag = command_tag(&buffer);
         match literal_reject(buffer, 0) {
             LiteralReject::Pass(buffer) => self.decode_command(buffer),
@@ -115,17 +123,73 @@ impl<S: ReadStore> Session<S> {
         }
     }
 
+    fn step_mailbox(&mut self, buffer: Vec<u8>, wait: &MailWait) -> Step {
+        match wait {
+            MailWait::Need { header_end } => self.wait_mailbox(buffer, *header_end),
+            MailWait::Decode => self.decode_mailbox(buffer),
+            MailWait::Reject { header_end, length } => {
+                self.reject_mailbox(&buffer, *header_end, *length)
+            }
+        }
+    }
+
+    fn wait_mailbox(&mut self, buffer: Vec<u8>, header_end: usize) -> Step {
+        let have = buffer.len().saturating_sub(header_end);
+        self.buffer = buffer;
+        if have == 0 && self.mailbox_plus != Some(header_end) {
+            self.mailbox_plus = Some(header_end);
+            return Step::Out(b"+ continue\r\n".to_vec());
+        }
+        Step::Need
+    }
+
+    fn decode_mailbox(&mut self, buffer: Vec<u8>) -> Step {
+        match CommandCodec::new().decode(&buffer) {
+            Ok((rest, command)) => self.finish_decode(rest, &command),
+            Err(CommandDecodeError::Incomplete) => {
+                self.buffer = buffer;
+                Step::Need
+            }
+            Err(CommandDecodeError::LiteralFound { .. }) => {
+                self.mailbox_plus = None;
+                let tag = command_tag(&buffer);
+                self.reject_out(tag, Vec::new(), 0, false)
+            }
+            Err(CommandDecodeError::Failed) => self.fail_mailbox(buffer),
+        }
+    }
+
+    fn fail_mailbox(&mut self, buffer: Vec<u8>) -> Step {
+        self.mailbox_plus = None;
+        let Some(end) = command_tail(&buffer) else {
+            return self.fail_line(buffer);
+        };
+        let line_end = end.saturating_sub(2);
+        let line = buffer[..line_end].to_vec();
+        self.buffer = buffer[end..].to_vec();
+        Step::Out(wire::reply_line(&line))
+    }
+
+    fn reject_mailbox(&mut self, buffer: &[u8], header_end: usize, length: usize) -> Step {
+        self.mailbox_plus = None;
+        let tag = command_tag(buffer);
+        let at = header_end.min(buffer.len());
+        let take = buffer.len().saturating_sub(at).min(length);
+        let mut rest_at = at.saturating_add(take);
+        let unread = length.saturating_sub(take);
+        if unread == 0
+            && buffer.get(rest_at) == Some(&b'\r')
+            && buffer.get(rest_at.saturating_add(1)) == Some(&b'\n')
+        {
+            rest_at = rest_at.saturating_add(2);
+        }
+        let rest = buffer[rest_at.min(buffer.len())..].to_vec();
+        self.reject_out(tag, rest, unread, false)
+    }
+
     fn decode_command(&mut self, buffer: Vec<u8>) -> Step {
         match CommandCodec::new().decode(&buffer) {
-            Ok((rest, command)) => {
-                let out = self.dispatch(&command);
-                self.buffer = if self.logged_out() {
-                    Vec::new()
-                } else {
-                    rest.to_vec()
-                };
-                Step::Out(out)
-            }
+            Ok((rest, command)) => self.finish_decode(rest, &command),
             Err(CommandDecodeError::Incomplete) => {
                 self.buffer = buffer;
                 Step::Need
@@ -224,6 +288,205 @@ impl<S: ReadStore> Session<S> {
         self.buffer = buffer[nl + 1..].to_vec();
         Step::Out(wire::reply_line(&line))
     }
+
+    fn finish_decode(&mut self, rest: &[u8], command: &Command<'_>) -> Step {
+        self.mailbox_plus = None;
+        let out = self.dispatch(command);
+        self.buffer = if self.logged_out() {
+            Vec::new()
+        } else {
+            rest.to_vec()
+        };
+        Step::Out(out)
+    }
+}
+
+/// A synchronizing literal that names a mailbox.
+///
+/// `SELECT`, `EXAMINE`, `LIST`, `LSUB`, and `STATUS` read that literal.
+/// The bytes are modified UTF-7. One `+` is sent for each literal whose body is not here yet.
+/// A non-sync literal, a write, and any other literal stay on [`literal_reject`].
+enum MailWait {
+    /// The body after this header is still short. `{0}` counts as short until more bytes arrive.
+    Need { header_end: usize },
+    /// The mailbox bytes are in the buffer. The command codec reads them.
+    Decode,
+    /// This literal is not a mailbox name the server reads.
+    Reject { header_end: usize, length: usize },
+}
+
+fn mailbox_literal(buffer: &[u8]) -> Option<MailWait> {
+    let open = command_open(buffer)?;
+    let mut index = open.at;
+    let mut slot = 0;
+    let mut seen = false;
+    while slot < open.slots {
+        if index >= buffer.len() {
+            return seen.then_some(MailWait::Decode);
+        }
+        if buffer[index] == b'{' {
+            let Some(header) = header_at(buffer, index) else {
+                return seen.then_some(MailWait::Decode);
+            };
+            if !header.sync || header.length > MAX_MAILBOX_LITERAL {
+                if !seen {
+                    return None;
+                }
+                let length = usize::try_from(header.length).unwrap_or(usize::MAX);
+                return Some(MailWait::Reject {
+                    header_end: header.end,
+                    length,
+                });
+            }
+            let length = usize::try_from(header.length).unwrap_or(usize::MAX);
+            let have = buffer.len().saturating_sub(header.end);
+            // `{0}` still needs `+`. The codec asks while the buffer ends on the header.
+            if have < length || header.end == buffer.len() {
+                return Some(MailWait::Need {
+                    header_end: header.end,
+                });
+            }
+            index = header.end.saturating_add(length);
+            seen = true;
+            slot += 1;
+            if slot < open.slots && !take_space(buffer, &mut index) {
+                return Some(MailWait::Decode);
+            }
+        } else {
+            let Some(len) = argument_len(&buffer[index..]) else {
+                return seen.then_some(MailWait::Decode);
+            };
+            index = index.saturating_add(len);
+            slot += 1;
+            if slot < open.slots && !take_space(buffer, &mut index) {
+                return seen.then_some(MailWait::Decode);
+            }
+        }
+    }
+    seen.then_some(MailWait::Decode)
+}
+
+struct OpenCmd {
+    at: usize,
+    slots: usize,
+}
+
+fn command_open(buffer: &[u8]) -> Option<OpenCmd> {
+    let tag_end = buffer.iter().position(|byte| *byte == b' ')?;
+    if tag_end == 0 || buffer[..tag_end].contains(&b'\n') {
+        return None;
+    }
+    let after_tag = tag_end.saturating_add(1);
+    let verb_len = buffer[after_tag..]
+        .iter()
+        .position(|byte| matches!(byte, b' ' | b'\r' | b'\n'))
+        .unwrap_or(buffer.len().saturating_sub(after_tag));
+    let slots = mailbox_slots(&buffer[after_tag..after_tag.saturating_add(verb_len)])?;
+    let at = after_tag.saturating_add(verb_len);
+    if buffer.get(at) != Some(&b' ') {
+        return None;
+    }
+    Some(OpenCmd {
+        at: at.saturating_add(1),
+        slots,
+    })
+}
+
+fn mailbox_slots(verb: &[u8]) -> Option<usize> {
+    if same_bytes(verb, b"select") || same_bytes(verb, b"examine") || same_bytes(verb, b"status") {
+        Some(1)
+    } else if same_bytes(verb, b"list") || same_bytes(verb, b"lsub") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(one, other)| one.eq_ignore_ascii_case(other))
+}
+
+fn take_space(buffer: &[u8], index: &mut usize) -> bool {
+    if buffer.get(*index) != Some(&b' ') {
+        return false;
+    }
+    *index = index.saturating_add(1);
+    true
+}
+
+struct HeaderAt {
+    end: usize,
+    length: u32,
+    sync: bool,
+}
+
+fn header_at(buffer: &[u8], index: usize) -> Option<HeaderAt> {
+    let header = read_header(&buffer[index..])?;
+    Some(HeaderAt {
+        end: index.saturating_add(header.len),
+        length: header.length,
+        sync: header.mode == LiteralMode::Sync,
+    })
+}
+
+fn argument_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'"' {
+        return quoted_len(bytes);
+    }
+    let len = bytes
+        .iter()
+        .position(|byte| matches!(byte, b' ' | b'\r' | b'\n' | b'{'))
+        .unwrap_or(bytes.len());
+    if len == 0 {
+        None
+    } else {
+        Some(len)
+    }
+}
+
+fn quoted_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&b'"') {
+        return None;
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index = index.checked_add(2)?,
+            b'"' => return Some(index.saturating_add(1)),
+            b'\r' | b'\n' => return None,
+            _ => index = index.saturating_add(1),
+        }
+    }
+    None
+}
+
+fn command_tail(buffer: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    while index < buffer.len() {
+        if buffer[index] == b'{' {
+            if let Some(header) = header_at(buffer, index) {
+                let length = usize::try_from(header.length).unwrap_or(usize::MAX);
+                let body_end = header.end.checked_add(length)?;
+                if buffer.len() < body_end {
+                    return None;
+                }
+                index = body_end;
+                continue;
+            }
+        }
+        if buffer[index] == b'\r' && buffer.get(index.saturating_add(1)) == Some(&b'\n') {
+            return Some(index.saturating_add(2));
+        }
+        index = index.saturating_add(1);
+    }
+    None
 }
 
 /// Decide the buffer and the reply for one rejected literal.

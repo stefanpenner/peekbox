@@ -43,6 +43,8 @@ pub struct Session<S> {
     phase: Phase,
     buffer: Vec<u8>,
     discard: usize,
+    /// End index of a mailbox literal that already got one `+`.
+    mailbox_plus: Option<usize>,
     selected: Option<Selected>,
     last_exists: Option<u32>,
     idle_tag: Option<Tag<'static>>,
@@ -157,6 +159,7 @@ impl<S: ReadStore> Session<S> {
             phase,
             buffer: Vec::new(),
             discard: 0,
+            mailbox_plus: None,
             selected: None,
             last_exists: None,
             idle_tag: None,

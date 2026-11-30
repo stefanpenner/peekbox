@@ -106,6 +106,7 @@ impl<S: ReadStore> Session<S> {
         self.last_exists = None;
         self.idle_tag = None;
         self.discard = 0;
+        self.mailbox_plus = None;
         let mut out = wire::bye();
         out.extend(wire::ok(tag, None, "logout"));
         out
@@ -190,6 +191,7 @@ impl<S: ReadStore> Session<S> {
         self.clear_selected();
         self.phase = Phase::Logout;
         self.discard = 0;
+        self.mailbox_plus = None;
         self.buffer.clear();
         wire::bye()
     }
@@ -1034,6 +1036,33 @@ mod tests {
         }
     }
 
+    fn eacute_store() -> MemoryStore {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                inbox_row(),
+                MailboxRow {
+                    id: "e".to_string(),
+                    name: "é".to_string(),
+                    role: None,
+                    parent: None,
+                },
+            ],
+        );
+        commit_mail(&store, "inbox", "s1", b"Subject: I\r\n\r\nINBOX-MAIL\r\n");
+        commit_mail(&store, "e", "s2", b"Subject: E\r\n\r\nE-MAIL\r\n");
+        store
+    }
+
+    fn literal_name<S: ReadStore>(session: &mut Session<S>, header: &str, body: &str) -> String {
+        let plus = push(session, header);
+        assert_eq!(plus, "+ continue\r\n", "{header} -> {plus}");
+        push(session, body)
+    }
+
     fn open_store() -> MemoryStore {
         let store = MemoryStore::new("");
         store.set_policy(test_policy::policy()).expect("policy");
@@ -1267,6 +1296,153 @@ mod tests {
         let named = push(&mut imap, "A3 SELECT a\r\n");
         assert!(named.contains("[READ-ONLY]"), "{named}");
         assert!(!named.contains("no mailbox"), "{named}");
+    }
+
+    #[test]
+    fn a_sync_literal_select_opens_eacute() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let plus = push(&mut imap, "A1 SELECT {5}\r\n");
+        assert_eq!(plus, "+ continue\r\n");
+        let selected = push(&mut imap, "&AOk-\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        assert!(!selected.contains("BAD"), "{selected}");
+        let body = push(&mut imap, "A2 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("E-MAIL"), "{body}");
+        assert!(!body.contains("INBOX-MAIL"), "{body}");
+    }
+
+    #[test]
+    fn a_sync_literal_name_is_accepted_on_each_read_command() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let examine = literal_name(&mut imap, "A1 EXAMINE {5}\r\n", "&AOk-\r\n");
+        assert!(examine.contains("[READ-ONLY]"), "{examine}");
+        assert!(!examine.contains("no mailbox"), "{examine}");
+        let list = literal_name(&mut imap, "A2 LIST \"\" {5}\r\n", "&AOk-\r\n");
+        assert!(list.contains("&AOk-"), "{list}");
+        assert!(list.contains("A2 OK"), "{list}");
+        let lsub = literal_name(&mut imap, "A3 LSUB \"\" {5}\r\n", "&AOk-\r\n");
+        assert!(lsub.contains("&AOk-"), "{lsub}");
+        assert!(lsub.contains("A3 OK"), "{lsub}");
+        let status = literal_name(&mut imap, "A4 STATUS {5}\r\n", "&AOk- (MESSAGES)\r\n");
+        assert!(status.contains("&AOk-"), "{status}");
+        assert!(status.contains("MESSAGES"), "{status}");
+        assert!(status.contains("A4 OK"), "{status}");
+        assert_eq!(push(&mut imap, "A5 LIST {0}\r\n"), "+ continue\r\n");
+        assert_eq!(push(&mut imap, " {5}\r\n"), "+ continue\r\n");
+        let listed = push(&mut imap, "&AOk-\r\n");
+        assert!(listed.contains("&AOk-"), "{listed}");
+        assert!(listed.contains("A5 OK"), "{listed}");
+    }
+
+    #[test]
+    fn a_padded_sync_literal_selects_sent() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row(), sent_row()]);
+        commit_mail(&store, "sent", "s1", b"Subject: S\r\n\r\nSENT-MAIL\r\n");
+        let mut imap = Session::authenticated(store, accounts());
+        let selected = literal_name(&mut imap, "A1 SELECT {04}\r\n", "Sent\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        let body = push(&mut imap, "A2 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("SENT-MAIL"), "{body}");
+    }
+
+    #[test]
+    fn a_literal_inbox_opens_the_role_inbox() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let selected = literal_name(&mut imap, "A1 SELECT {5}\r\n", "INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let body = push(&mut imap, "A2 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("INBOX-MAIL"), "{body}");
+        assert!(!body.contains("E-MAIL"), "{body}");
+    }
+
+    #[test]
+    fn a_bad_literal_encoding_returns_no() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let reply = literal_name(&mut imap, "A1 SELECT {4}\r\n", "&AOk\r\n");
+        assert!(reply.contains("A1 NO"), "{reply}");
+        assert!(reply.contains("bad encoding"), "{reply}");
+        assert!(!reply.contains("E-MAIL"), "{reply}");
+        let selected = push(&mut imap, "A2 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+    }
+
+    #[test]
+    fn a_short_literal_waits_without_a_second_plus() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 SELECT {5}\r\n"), "+ continue\r\n");
+        let mid = push(&mut imap, "&AO");
+        assert!(mid.is_empty(), "{mid}");
+        let selected = push(&mut imap, "k-\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains('+'), "{selected}");
+    }
+
+    #[test]
+    fn a_complete_sync_literal_does_not_ask_again() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let selected = push(&mut imap, "A1 SELECT {5}\r\n&AOk-\r\nA2 NOOP\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(selected.contains("A2 OK"), "{selected}");
+        assert!(!selected.starts_with('+'), "{selected}");
+    }
+
+    #[test]
+    fn a_long_mailbox_literal_stays_a_rejected_sync_literal() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let reply = push(&mut imap, "A1 SELECT {1025}\r\nA2 NOOP\r\n");
+        assert!(reply.contains("A1 BAD"), "{reply}");
+        assert!(reply.contains("literal"), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+        assert!(!reply.contains("E-MAIL"), "{reply}");
+    }
+
+    #[test]
+    fn a_write_literal_stays_read_only() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let reply = push(&mut imap, "A1 APPEND INBOX {5}\r\nA2 NOOP\r\n");
+        assert!(reply.contains("A1 NO"), "{reply}");
+        assert!(reply.contains("[READ-ONLY]"), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+        assert!(!reply.contains("E-MAIL"), "{reply}");
+    }
+
+    #[test]
+    fn a_literal_that_is_not_a_mailbox_name_stays_bad() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let reply = push(&mut imap, "A1 SEARCH TEXT {4}\r\nA2 NOOP\r\n");
+        assert!(reply.contains("A1 BAD"), "{reply}");
+        assert!(reply.contains("literal"), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+        let nonsync = push(&mut imap, "A3 SELECT {4+}\r\nSent\r\nA4 NOOP\r\n");
+        assert!(nonsync.contains("A3 BAD"), "{nonsync}");
+        assert!(nonsync.contains("A4 OK"), "{nonsync}");
+        assert!(!nonsync.contains('+'), "{nonsync}");
+        assert!(!nonsync.contains("E-MAIL"), "{nonsync}");
+        let extra = push(&mut imap, "A5 SELECT INBOX {4}\r\nA6 NOOP\r\n");
+        assert!(extra.contains("A5 BAD"), "{extra}");
+        assert!(extra.contains("literal"), "{extra}");
+        assert!(extra.contains("A6 OK"), "{extra}");
+        assert!(!extra.contains('+'), "{extra}");
+        let create = push(&mut imap, "A7 CREATE {4}\r\nA8 NOOP\r\n");
+        assert!(create.contains("A7 NO"), "{create}");
+        assert!(create.contains("[READ-ONLY]"), "{create}");
+        assert!(create.contains("A8 OK"), "{create}");
+        assert!(!create.contains('+'), "{create}");
+    }
+
+    #[test]
+    fn a_nul_in_a_mailbox_literal_is_not_a_command() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 SELECT {3}\r\n"), "+ continue\r\n");
+        let reply = String::from_utf8_lossy(&imap.push(b"A\0B\r\nA2 NOOP\r\n")).into_owned();
+        assert!(!reply.contains("E-MAIL"), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
     }
 
     #[test]
