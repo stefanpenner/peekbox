@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use peekbox::{serve, Config, Error, SharedStore};
+use peekbox::{serve, Config, Error};
 use peekbox_store::S3Store;
 use zeroize::Zeroize;
 
@@ -65,8 +65,7 @@ async fn serve_config(path: &str) -> Result<(), Error> {
     let settings = config.settings();
     let store = config.take_store().ok_or_else(Error::store)?;
     let opened = S3Store::open(store.into_s3()).map_err(|_| Error::store())?;
-    let poll = settings.idle_poll();
-    let bound = serve(settings, tls, SharedStore::new(opened, poll)).await?;
+    let bound = serve(settings, tls, opened).await?;
     tokio::signal::ctrl_c().await.map_err(|_| Error::signal())?;
     drop(bound);
     Ok(())

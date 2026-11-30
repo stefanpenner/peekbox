@@ -17,7 +17,7 @@ use crate::config::Settings;
 use crate::error::Error;
 use crate::gate::{Authed, Fail, Gate, Note};
 use crate::http;
-use crate::store::Metered;
+use crate::store::metered_store;
 use crate::tls::install_crypto;
 
 /// Bound listeners. Drop stops the accept loops.
@@ -66,11 +66,11 @@ impl Drop for Bound {
 /// [`Error::bind`] when a listener cannot bind.
 pub async fn serve<S>(settings: Settings, tls: Arc<ServerConfig>, store: S) -> Result<Bound, Error>
 where
-    S: ReadStore + Clone + Send + Sync + 'static,
+    S: ReadStore + Send + Sync + 'static,
 {
     install_crypto();
     let metrics = Arc::new(Metrics::new());
-    let store = Metered::new(store, Arc::clone(&metrics));
+    let store = metered_store(store, Arc::clone(&metrics), settings.idle_poll());
     let (stop, stop_rx) = watch::channel(false);
 
     let tls_listener = TcpListener::bind(settings.listen())

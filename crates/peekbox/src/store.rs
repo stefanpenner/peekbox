@@ -1,5 +1,6 @@
 //! One shared reader. The server clones the handle per socket.
-//! `Metered` records a Garage sample for each call.
+//! The cache is outside `Metered`. A hit records no Garage sample.
+//! `Metered` records one sample for each call that reaches it.
 //! A list records the manifest count, the manifest age, and the prune total.
 //! A successful mailbox list records one load for `peekbox_store_up`.
 //! A mailbox read records one fork when the view has a fork.
@@ -93,6 +94,15 @@ impl<S> Metered<S> {
             seen_pruned: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
+}
+
+/// The live stack. The cache is outside the meter.
+pub(crate) fn metered_store<S>(
+    store: S,
+    metrics: Arc<Metrics>,
+    poll: Duration,
+) -> SharedStore<Metered<S>> {
+    SharedStore::new(Metered::new(store, metrics), poll)
 }
 
 impl<S: ReadStore> Metered<S> {
@@ -245,7 +255,7 @@ mod tests {
         ReadStore,
     };
 
-    use super::{Metered, SharedStore};
+    use super::{metered_store, Metered, SharedStore};
 
     fn state(email: &str) -> JmapState {
         JmapState::new(email, "m1", "c1", "a1").expect("state")
@@ -287,6 +297,11 @@ mod tests {
             .next()
             .unwrap_or_else(|| panic!("value {line}"));
         value.parse().unwrap_or_else(|_| panic!("number {value}"))
+    }
+
+    fn garage_count(text: &str, op: &str) -> u64 {
+        let name = format!("peekbox_garage_request_duration_seconds_count{{op=\"{op}\"}}");
+        series_value(text, &name)
     }
 
     fn plant(store: &MemoryStore, manifest: &Manifest) {
@@ -609,6 +624,31 @@ mod tests {
         assert_eq!(counts.lists(), lists);
         assert_eq!(counts.manifest_gets(), gets);
         assert_eq!(counts.heads(), heads);
+    }
+
+    #[test]
+    fn a_second_read_does_not_grow_the_head_metric() {
+        let metrics = Arc::new(Metrics::new());
+        let store = metered_store(
+            committed(),
+            Arc::clone(&metrics),
+            std::time::Duration::from_secs(30),
+        );
+        let view = read_mailbox(&store, "ada", "inbox", None).expect("read");
+        let text = metrics.render();
+        let heads = garage_count(&text, "HEAD");
+        let gets = garage_count(&text, "GET");
+        let lists = garage_count(&text, "LIST");
+        assert_eq!(heads, u64::try_from(view.entries.len()).expect("len"));
+        assert!(gets >= 1, "{text}");
+        assert!(lists >= 1, "{text}");
+        let again = store.clone();
+        let second = read_mailbox(&again, "ada", "inbox", None).expect("again");
+        assert_eq!(second, view);
+        let warm = metrics.render();
+        assert_eq!(garage_count(&warm, "HEAD"), heads, "{warm}");
+        assert_eq!(garage_count(&warm, "GET"), gets, "{warm}");
+        assert_eq!(garage_count(&warm, "LIST"), lists, "{warm}");
     }
 
     #[test]
