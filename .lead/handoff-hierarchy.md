@@ -1,16 +1,21 @@
 # hierarchy handoff
 
 Branch: hierarchy-e2e
-Base: a8ad6ecd50c3ed6ffd25f2c71ae40aed0c5f4b45
-Code tip: aa4995662468ff8892703f867de9a836dfc352af
-Name tip: 22dfbd59fe11bf195994fefcd036f5dcf5a3e8be
+Base: e092d1fec92828d8295d69027992efde9b9b9185
+Code tip: 96ea9cd9c68bd6ec1247b86daa6b0e061ae06ff8
 This note is the next commit. It does not change the code.
 
 LIST shows a child as Archive/2025.
 The wire name is the parent chain joined by `/`.
 A `/` inside one leaf becomes `_`.
 The first id with a leaf keeps that leaf.
-Each later sibling gets ` (2)`, then ` (3)`, in id order.
+Each later sibling gets the next free number under that parent, in id order.
+The first free number is ` (2)`.
+A number that is already a leaf is not used again.
+`list_uses_the_next_free_number_when_that_leaf_exists` checks that rule.
+Three siblings are `Sent`, `Sent (2)`, and `Sent (3)`.
+LIST shows `Sent (2)` once.
+SELECT of `Sent (3)` opens the second Sent. SELECT of `Sent (2)` opens the row named `Sent (2)`.
 SELECT INBOX still opens the role inbox.
 A mailbox with a child has `\HasChildren`.
 A mailbox with no child has `\HasNoChildren`.
@@ -82,6 +87,12 @@ L2     data_line
 ```
 
 The old leak is closed. `list_data` sends the child flag and the role flag.
+
+The IMAP note says a child name is the parent chain. That sentence only.
+
+Before the number fix, LIST showed `Sent (2)` on two lines.
+After the fix, `rustcheck crates/peekbox-imap --clippy` passed.
+`rustcheck crates/peekbox` passed.
 
 Before the flag change, `list_shows_has_children_and_the_archive_role` failed.
 The lines were `* LIST () "/" Archive` and `* LIST () "/" Archive/2025`.
