@@ -308,7 +308,7 @@ mod tests {
             account: "ada".to_string(),
             mailbox: "inbox".to_string(),
             uidvalidity: 1,
-            uidnext: 1,
+            uidnext: 3,
             jmap_state: Some(state("s3")),
             entries: Vec::new(),
         };

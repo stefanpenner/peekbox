@@ -116,7 +116,7 @@ fn kept_manifests(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use super::mailbox;
     use crate::key::{self, blob_key, manifest_key};
@@ -124,7 +124,6 @@ mod tests {
     use crate::memory::MemoryStore;
     use crate::store::ReadStore;
     use crate::test_state::state;
-    use crate::uid::synth_uid;
     use crate::view::{visible_view, RawManifest};
 
     const ACCOUNT: &str = "a/b";
@@ -236,10 +235,7 @@ mod tests {
         assert!(expected.fork);
         assert_eq!(expected.entries.len(), 1);
         assert_eq!(expected.entries[0].jmap_id, "A");
-        assert_eq!(
-            expected.entries[0].uid,
-            synth_uid("A", &BTreeSet::new()).unwrap()
-        );
+        assert_eq!(expected.entries[0].uid, 1);
         let token_raws = listed(&store, TOKEN);
         let token_view =
             visible_view(TOKEN, "box", &token_raws, &head_sizes(&store, &token_raws)).unwrap();

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::Error;
 use crate::key::{parse_manifest_key, path_id, sha256_hex};
 use crate::manifest::{is_complete, Entry, Kind, Manifest};
-use crate::uid::synth_uid;
 
 /// One listed manifest body. The key is the object key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,9 +21,9 @@ pub struct RawManifest {
 pub struct VisibleView {
     /// Tip sequence. Zero means the mailbox has no confirmed manifest.
     pub seq: u64,
-    /// Always 1.
+    /// Uid validity from the visible manifest. An empty mailbox uses 1.
     pub uidvalidity: u32,
-    /// Next uid. This is above every wire uid.
+    /// Next uid from the visible manifest. This is above every uid.
     pub uidnext: u32,
     /// Entries in wire uid order.
     pub entries: Vec<Entry>,
@@ -40,7 +39,7 @@ struct Loaded {
 }
 
 /// One chain read. `tip` is the stored manifest the writer merges onto.
-/// Its uid is the merge uid, not the wire uid.
+/// The wire uid is the stored uid.
 pub(crate) struct ChainRead {
     /// IMAP view.
     pub view: VisibleView,
@@ -51,18 +50,18 @@ pub(crate) struct ChainRead {
 /// Build the view. Invalid and incomplete manifests are skipped.
 ///
 /// Every complete manifest contributes its `jmap_id`s. A newer snapshot does not hide an older id.
-/// The wire uid is [`synth_uid`] of that id. The oldest key that holds the id claims it.
+/// The wire uid is the stored uid. The oldest key that holds the id claims it.
 /// A confirm stamp shares its parent with the next data manifest.
 /// Fork counts confirmed manifests, so that pair is not a fork.
 /// Two complete confirm manifests that share a parent are a fork.
 /// A confirmed ancestor of the newest snapshot is not a fork.
 /// On one chain, a later confirmed manifest supplies flags and the internal date.
 /// Blob and size stay on the first key. A shared parent keeps the lowest key flags.
+/// `UIDNEXT` and `UIDVALIDITY` come from the visible manifest.
 ///
 /// # Errors
 ///
-/// Returns `UidCollision` when a wire uid cannot be assigned.
-/// Returns invalid when `uidnext` would pass `u32::MAX`.
+/// Returns invalid when `uidnext` is not greater than every uid.
 pub fn visible_view(
     account: &str,
     mailbox: &str,
@@ -87,8 +86,7 @@ pub(crate) fn read_chain(
 ///
 /// # Errors
 ///
-/// Returns `UidCollision` when a wire uid cannot be assigned.
-/// Returns invalid when `uidnext` would pass `u32::MAX`.
+/// Returns invalid when `uidnext` is not greater than every uid.
 pub(crate) fn read_kept(items: Vec<(String, Manifest)>) -> Result<ChainRead, Error> {
     let loaded = items
         .into_iter()
@@ -130,19 +128,21 @@ fn finish(loaded: &[Loaded]) -> Result<ChainRead, Error> {
         || shared_confirm(loaded)
         || off_chain(loaded, &chain)
         || snapshot_omits_older(loaded);
-    let entries = assign_uids(loaded)?;
+    let entries = assign_uids(loaded);
     let tip_id = scanned
         .chain
         .last()
         .copied()
         .filter(|id| !loaded[*id].key.is_empty());
     let seq = tip_id.map_or(0, |id| loaded[id].manifest.seq);
-    let uidnext = view_uidnext(tip_id.map(|id| &loaded[id]), &entries)?;
+    let source = visible_manifest(loaded);
+    let uidnext = view_uidnext(source, &entries)?;
+    let uidvalidity = source.map_or(1, |item| item.manifest.uidvalidity);
     let tip = tip_id.map(|id| loaded[id].manifest.clone());
     Ok(ChainRead {
         view: VisibleView {
             seq,
-            uidvalidity: 1,
+            uidvalidity,
             uidnext,
             entries,
             fork,
@@ -407,21 +407,28 @@ fn off_chain(loaded: &[Loaded], chain: &[String]) -> bool {
     })
 }
 
-fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
+/// Highest seq, then the lowest key. This manifest supplies `uidnext`.
+fn visible_manifest(loaded: &[Loaded]) -> Option<&Loaded> {
+    loaded.iter().min_by(|left, right| {
+        right
+            .manifest
+            .seq
+            .cmp(&left.manifest.seq)
+            .then_with(|| left.key.cmp(&right.key))
+    })
+}
+
+fn assign_uids(loaded: &[Loaded]) -> Vec<Entry> {
     let shared = shared_fork_ids(loaded);
     let mut order: Vec<usize> = (0..loaded.len()).collect();
     order.sort_by(|&left, &right| loaded[left].key.cmp(&loaded[right].key));
     let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
-    let mut used = BTreeSet::new();
     for index in order {
         let item = &loaded[index];
         for entry in &item.manifest.entries {
             match fields.get_mut(&entry.jmap_id) {
                 None => {
-                    let mut kept = entry.clone();
-                    kept.uid = synth_uid(&kept.jmap_id, &used)?;
-                    used.insert(kept.uid);
-                    fields.insert(kept.jmap_id.clone(), kept);
+                    fields.insert(entry.jmap_id.clone(), entry.clone());
                 }
                 Some(kept) if item.confirmed && !shared.contains(&entry.jmap_id) => {
                     kept.flags.clone_from(&entry.flags);
@@ -433,30 +440,26 @@ fn assign_uids(loaded: &[Loaded]) -> Result<Vec<Entry>, Error> {
     }
     let mut entries: Vec<Entry> = fields.into_values().collect();
     entries.sort_by_key(|entry| entry.uid);
-    Ok(entries)
+    entries
 }
 
 fn view_uidnext(tip: Option<&Loaded>, entries: &[Entry]) -> Result<u32, Error> {
-    let mut uidnext = tip.map_or(1, |item| item.manifest.uidnext.max(1));
-    for entry in entries {
-        match entry.uid.checked_add(1) {
-            Some(next) if next > uidnext => uidnext = next,
-            Some(_) => {}
-            None => return Err(Error::invalid("uidnext overflow")),
-        }
+    let uidnext = tip.map_or(1, |item| item.manifest.uidnext);
+    if entries.iter().any(|entry| entry.uid >= uidnext) {
+        return Err(Error::invalid("uidnext"));
     }
     Ok(uidnext)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use super::{read_chain, read_kept, reader_keeps, visible_view, RawManifest, VisibleView};
+    use crate::error::ErrorKind;
     use crate::key::{hash16, manifest_key};
     use crate::manifest::{Entry, Kind, Manifest};
     use crate::test_state::state;
-    use crate::uid::synth_uid;
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -510,15 +513,51 @@ mod tests {
         visible_view("acct", "box", raws, &sizes()).unwrap()
     }
 
-    fn wire(id: &str) -> u32 {
-        synth_uid(id, &BTreeSet::new()).unwrap()
-    }
-
     fn ids(view: &VisibleView) -> Vec<(String, u32)> {
         view.entries
             .iter()
             .map(|entry| (entry.jmap_id.clone(), entry.uid))
             .collect()
+    }
+
+    #[test]
+    fn stored_uids_stay_and_uidnext_stays_on_the_manifest() {
+        let mut older = entry(10, "A");
+        older.flags = vec!["\\Seen".to_string()];
+        let mut newer = entry(10, "A");
+        newer.flags = vec!["\\Flagged".to_string()];
+        let mut snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![older], 12);
+        snap.uidvalidity = 4;
+        let mut stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(10, "A")], 12);
+        stamp.uidvalidity = 4;
+        let mut delta = manifest(3, 1, Kind::Delta, None, vec![newer, entry(11, "B")], 12);
+        delta.uidvalidity = 4;
+        let mut delta_stamp = manifest(
+            4,
+            3,
+            Kind::Confirm,
+            Some("s2"),
+            vec![entry(10, "A"), entry(11, "B")],
+            12,
+        );
+        delta_stamp.uidvalidity = 4;
+        let items = vec![
+            ("a".to_string(), snap),
+            ("b".to_string(), stamp),
+            ("c".to_string(), delta),
+            ("d".to_string(), delta_stamp),
+        ];
+        let got = read_kept(items.clone()).unwrap();
+        assert_eq!(got.view.entries[0].jmap_id, "A");
+        assert_eq!(got.view.entries[0].uid, 10);
+        assert_eq!(got.view.entries[0].flags, vec!["\\Flagged".to_string()]);
+        assert_eq!(got.view.entries[1].jmap_id, "B");
+        assert_eq!(got.view.entries[1].uid, 11);
+        assert_eq!(got.view.uidnext, 12);
+        assert_eq!(got.view.uidvalidity, 4);
+        let again = read_kept(items).unwrap();
+        assert_eq!(again.view.entries[0].uid, got.view.entries[0].uid);
+        assert_eq!(again.view.entries[1].uid, got.view.entries[1].uid);
     }
 
     #[test]
@@ -544,12 +583,9 @@ mod tests {
         let got = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
         assert!(!got.fork);
         assert_eq!(got.seq, 3);
-        assert_eq!(
-            ids(&got),
-            vec![("A".to_string(), wire("A")), ("B".to_string(), wire("B"))]
-        );
+        assert_eq!(ids(&got), vec![("A".to_string(), 1), ("B".to_string(), 2)]);
         assert_eq!(got.uidvalidity, 1);
-        assert_eq!(got.uidnext, wire("A").max(wire("B")) + 1);
+        assert_eq!(got.uidnext, 3);
     }
 
     #[test]
@@ -559,10 +595,7 @@ mod tests {
         let later_stamp = manifest(4, 3, Kind::Confirm, Some("s3"), vec![entry(1, "B")], 2);
         let got = view(&[raw(&snap), raw(&later), raw(&later_stamp)]);
         assert!(got.fork);
-        assert_eq!(
-            ids(&got),
-            vec![("A".to_string(), wire("A")), ("B".to_string(), wire("B"))]
-        );
+        assert_eq!(ids(&got), vec![("A".to_string(), 1), ("B".to_string(), 1)]);
         assert_eq!(got.seq, 3);
     }
 
@@ -587,7 +620,7 @@ mod tests {
             .find(|entry| entry.jmap_id == "Z")
             .unwrap()
             .uid;
-        assert_eq!(uid_z, wire("Z"));
+        assert_eq!(uid_z, 1);
     }
 
     #[test]
@@ -598,7 +631,7 @@ mod tests {
         let mut bad = raw(&snap);
         bad.body = b"{".to_vec();
         let got = view(&[bad, raw(&stamp)]);
-        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
+        assert_eq!(ids(&got), vec![("A".to_string(), 1)]);
         assert!(!got.fork);
     }
 
@@ -692,8 +725,8 @@ mod tests {
         let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, old_id)], 2);
         let before = view(&[raw(&snap), raw(&stamp)]);
         assert_eq!(before.uidvalidity, 1);
-        assert_eq!(before.entries[0].uid, 4_033_028_291);
-        assert_ne!(before.entries[0].uid, 1);
+        assert_eq!(before.entries[0].uid, 1);
+        assert_eq!(before.uidnext, 2);
         let delta = manifest(
             3,
             1,
@@ -723,44 +756,46 @@ mod tests {
             .iter()
             .find(|entry| entry.jmap_id == new_id)
             .unwrap();
-        assert_eq!(kept.uid, 4_033_028_291);
-        assert_ne!(added.uid, kept.uid);
+        assert_eq!(kept.uid, 1);
+        assert_eq!(added.uid, 2);
         assert_eq!(kept.flags, vec!["\\Seen".to_string()]);
-        assert_ne!(kept.uid, 1);
-        assert_ne!(added.uid, 2);
+        assert_eq!(next.uidnext, 3);
     }
 
     #[test]
-    fn a_lower_key_does_not_change_the_wire_uid() {
+    fn a_stored_uid_past_uidnext_is_invalid() {
         let higher = manifest(3, 0, Kind::Snapshot, Some("s3"), vec![entry(1, "A")], 2);
         let higher_stamp = manifest(4, 3, Kind::Confirm, Some("s3"), vec![entry(1, "A")], 2);
         let before = view(&[raw(&higher), raw(&higher_stamp)]);
-        assert_eq!(before.entries[0].uid, wire("A"));
+        assert_eq!(before.entries[0].uid, 1);
+        assert_eq!(before.uidnext, 2);
         let lower = manifest(1, 0, Kind::Snapshot, Some("s0"), vec![entry(9, "A")], 10);
         let lower_stamp = manifest(2, 1, Kind::Confirm, Some("s0"), vec![entry(9, "A")], 10);
-        let both = view(&[
-            raw(&higher),
-            raw(&higher_stamp),
-            raw(&lower),
-            raw(&lower_stamp),
-        ]);
-        let uid_a = both
-            .entries
-            .iter()
-            .find(|entry| entry.jmap_id == "A")
-            .unwrap()
-            .uid;
-        assert_eq!(uid_a, before.entries[0].uid);
-        assert_ne!(uid_a, 9);
+        let err = visible_view(
+            "acct",
+            "box",
+            &[
+                raw(&higher),
+                raw(&higher_stamp),
+                raw(&lower),
+                raw(&lower_stamp),
+            ],
+            &sizes(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+        let again = view(&[raw(&higher), raw(&higher_stamp)]);
+        assert_eq!(again.entries[0].uid, before.entries[0].uid);
     }
 
     #[test]
-    fn stored_uid_is_not_the_wire_uid() {
+    fn stored_uid_is_the_wire_uid() {
         let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 2);
         let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 2);
         let got = view(&[raw(&snap), raw(&stamp)]);
-        assert_eq!(got.entries[0].uid, wire("A"));
-        assert_ne!(got.entries[0].uid, 1);
+        assert_eq!(got.entries[0].uid, 1);
+        assert_eq!(got.uidnext, 2);
+        assert_eq!(got.uidvalidity, 1);
     }
 
     #[test]
@@ -769,7 +804,7 @@ mod tests {
         let mid = manifest(6, 5, Kind::Confirm, Some("s6"), vec![entry(1, "A")], 2);
         let low = manifest(7, 6, Kind::Confirm, Some("s7"), vec![entry(1, "A")], 2);
         let got = view(&[raw(&high), raw(&mid), raw(&low)]);
-        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
+        assert_eq!(ids(&got), vec![("A".to_string(), 1)]);
     }
 
     #[test]
@@ -801,7 +836,7 @@ mod tests {
         assert_eq!(row.internaldate, "2026-11-28T00:00:00Z");
         assert_eq!(row.blob, older.blob);
         assert_eq!(row.size, older.size);
-        assert_eq!(row.uid, wire("A"));
+        assert_eq!(row.uid, 1);
     }
 
     #[test]
@@ -868,7 +903,8 @@ mod tests {
         let extra = manifest(3, 1, Kind::Confirm, Some("s3"), vec![entry(1, "A")], 2);
         let got = view(&[raw(&snap), raw(&stamp), raw(&extra)]);
         assert!(got.fork);
-        assert_eq!(ids(&got), vec![("A".to_string(), wire("A"))]);
+        assert_eq!(ids(&got), vec![("A".to_string(), 1)]);
+        assert_eq!(got.uidnext, 2);
     }
 
     #[test]

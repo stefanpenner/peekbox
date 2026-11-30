@@ -53,7 +53,7 @@ async fn login_select_fetch_and_reject_write() {
     write_all(&mut io, &script).await;
     let text = read_until(&mut io, "A4 NO").await;
     assert!(text.contains("A1 OK"), "{text}");
-    assert_ne!(boot.uid, 1);
+    assert_eq!(boot.uid, 1);
     assert!(text.contains(&format!("UID {}", boot.uid)), "{text}");
     let a4 = tagged_line(&text, "A4 ");
     assert!(a4.contains("NO [READ-ONLY] read-only"), "{a4}");
@@ -97,7 +97,7 @@ async fn client_reads_one_message() {
         .lines()
         .any(|line| line.contains("LIST") && line.contains("INBOX"));
     assert!(listed, "{text}");
-    assert_ne!(boot.uid, 1);
+    assert_eq!(boot.uid, 1);
     let fetch = text
         .lines()
         .find(|line| line.contains("FETCH"))

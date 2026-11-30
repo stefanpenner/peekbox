@@ -2,7 +2,7 @@
 
 Version: 1. Date: 2026-11-27.
 
-`peekbox_store::view::visible_view` follows `docs/STORAGE.md`. `peekbox_store::uid::synth_uid` is the FNV-1a function in that file.
+`peekbox_store::view::visible_view` builds the mailbox view. The IMAP wire uid is the stored uid on the entry. `UIDNEXT` and `UIDVALIDITY` come from the visible manifest.
 
 ## Sync state
 
@@ -41,7 +41,7 @@ A key is selected only when all three are true:
 
 The result never contains the retained snapshot. The result never contains a record with `seq` greater than or equal to `retained_seq`. The result never contains a record that holds a `jmap_id` the snapshot lacks.
 
-The IMAP wire uid is `synth_uid(jmap_id)`. Lean already proves that the same id gives the same uid. The stored `uid` from `merge` is a different number.
+The IMAP wire uid is the stored uid. A flag change keeps that uid. `UIDNEXT` on the visible manifest is greater than every uid in the mailbox. Lean proves that the served uid equals the stored uid.
 
 Vector `spec/vectors/prune.json`. `retained_seq` is 10. `retention_secs` is 100. `now_unix` is 1000.
 

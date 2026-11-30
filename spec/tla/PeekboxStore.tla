@@ -7,7 +7,7 @@
 (* a manifest older than the newest snapshot and older than retention.     *)
 (* Reorder false: a newly visible key sorts after every visible key.       *)
 (* Reorder true: a lower key may become visible later.                     *)
-(* A stored uid is 1, 2, or 3. The wire uid is 3 or 4. They may differ.    *)
+(* A stored uid is 1, 2, or 3. The served uid is that stored uid.          *)
 (***************************************************************************)
 
 EXTENDS Integers, FiniteSets
@@ -19,9 +19,6 @@ ASSUME Retention > MaxPin
 MaxSeq == 6
 MaxNow == 3
 MaxUid == 3
-\* IMAP wire uids are a function of the message only. They are not stored uids.
-Wire1 == 3
-Wire2 == 4
 Writers == {"w1", "w2"}
 Msgs == {1, 2}
 PullFile == "none"
@@ -190,14 +187,24 @@ WalkFrom ==
 Src1 == { m \in VisibleComplete : m.e1 # 0 }
 Src2 == { m \in VisibleComplete : m.e2 # 0 }
 
-\* Stored uids follow merge. A writer may store a uid other than the synth.
+\* The oldest complete manifest that holds the message claims its stored uid.
 Store1 == IF Src1 = {} THEN 0 ELSE MinMan(Src1).e1
 Store2 == IF Src2 = {} THEN 0 ELSE MinMan(Src2).e2
 
-\* The view emits the synth for that message. It does not emit Store1 or Store2.
+\* The served uid is that stored uid. It is not a hash.
 Wire ==
-  [ w1 |-> IF Src1 = {} THEN 0 ELSE Wire1,
-    w2 |-> IF Src2 = {} THEN 0 ELSE Wire2 ]
+  [ w1 |-> Store1,
+    w2 |-> Store2 ]
+
+\* Highest seq, then the lowest tie. That manifest supplies uidnext.
+UidMan ==
+  CHOOSE m \in VisibleComplete :
+    \A n \in VisibleComplete :
+      \/ n = m
+      \/ n.seq < m.seq
+      \/ (n.seq = m.seq /\ m.tie < n.tie)
+TipUnxt == IF VisibleComplete = {} THEN 1 ELSE UidMan.unxt
+TipUidv == IF VisibleComplete = {} THEN 1 ELSE UidMan.uidv
 
 \* A confirmed manifest has a complete child. A confirm stamp has none.
 \* The stamp may share its parent with the next data manifest.
@@ -255,7 +262,11 @@ View ==
     tip |-> WalkFrom.seq,
     multi |-> WalkFrom.multi,
     fork |-> ForkNow,
-    hasSnap |-> HasSnap ]
+    hasSnap |-> HasSnap,
+    unxt |-> TipUnxt,
+    uidv |-> TipUidv,
+    bad |-> (Store1 # 0 /\ Store1 >= TipUnxt)
+            \/ (Store2 # 0 /\ Store2 >= TipUnxt) ]
 
 (***************************************************************************)
 (* Resume. A candidate is a complete confirm whose parent data is          *)
@@ -629,12 +640,12 @@ TypeOK ==
   /\ ptr \in {"none", "w1", "w2"}
   /\ now \in {0, MaxNow}
   /\ rd.saw \in BOOLEAN
-  /\ rd.s1 \in {0, Wire1}
-  /\ rd.s2 \in {0, Wire2}
+  /\ rd.s1 \in 0..MaxUid
+  /\ rd.s2 \in 0..MaxUid
   /\ rd.pinOn \in BOOLEAN
   /\ rd.pinT \in {0, MaxNow}
-  /\ rd.p1 \in {0, Wire1}
-  /\ rd.p2 \in {0, Wire2}
+  /\ rd.p1 \in 0..MaxUid
+  /\ rd.p2 \in 0..MaxUid
   /\ gh.serverPuts = 0
   /\ gh.blobsDeleted = 0
   /\ gh.prunedD \in [Writers -> BOOLEAN]
@@ -675,17 +686,16 @@ ChainUid ==
 
 UidValid == \A m \in StoredMans : m.uidv = 1
 
-\* Synth, not the stored uid. This fails if Wire emits Store1 or Store2.
-\* The stability lines stay. A stored uid of 1 or 2 is not Wire1 or Wire2.
-WireStable ==
-  /\ (View.w1 = 0 \/ View.w1 = Wire1)
-  /\ (View.w2 = 0 \/ View.w2 = Wire2)
-  /\ \A m \in VisibleComplete :
-       /\ (m.e1 = 0 \/ (View.w1 = Wire1 /\ (m.e1 = Wire1 \/ View.w1 # m.e1)))
-       /\ (m.e2 = 0 \/ (View.w2 = Wire2 /\ (m.e2 = Wire2 \/ View.w2 # m.e2)))
-  /\ rd.saw =>
-       /\ (rd.s1 = 0 \/ (View.w1 = rd.s1 /\ rd.s1 = Wire1))
-       /\ (rd.s2 = 0 \/ (View.w2 = rd.s2 /\ rd.s2 = Wire2))
+\* The served uid is the stored uid. uidnext stays the manifest value.
+\* bad means a served uid is not below that uidnext. The model does not
+\* raise uidnext to one past the highest uid.
+ServedIsStored ==
+  /\ View.w1 = View.s1
+  /\ View.w2 = View.s2
+  /\ View.unxt = TipUnxt
+  /\ View.uidv = TipUidv
+  /\ View.bad = ( (View.w1 # 0 /\ View.w1 >= View.unxt)
+                  \/ (View.w2 # 0 /\ View.w2 >= View.unxt) )
 
 MsgStable ==
   rd.saw =>

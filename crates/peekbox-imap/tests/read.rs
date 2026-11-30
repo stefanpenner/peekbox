@@ -12,7 +12,7 @@ use common::{
 };
 
 #[test]
-fn fetch_uses_the_synth_uid_and_does_not_set_seen() {
+fn fetch_uses_the_stored_uid_and_does_not_set_seen() {
     let store = two_mail_store();
     let view = read_mailbox(&store, "acct", "inbox", None).expect("view");
     let uid = view
@@ -21,7 +21,7 @@ fn fetch_uses_the_synth_uid_and_does_not_set_seen() {
         .find(|entry| entry.jmap_id == "A")
         .expect("A")
         .uid;
-    assert_ne!(uid, 1);
+    assert_eq!(uid, 1);
     let kept = store.clone();
     let mut imap = session(store);
     must_contain(&cmd(&mut imap, "A1 SELECT INBOX\r\n"), "[READ-ONLY]");

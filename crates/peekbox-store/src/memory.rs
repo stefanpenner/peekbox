@@ -585,10 +585,7 @@ mod tests {
         let view = read_mailbox(&store, "acct", "box", None).unwrap();
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].jmap_id, "A");
-        assert_eq!(
-            view.entries[0].uid,
-            crate::uid::synth_uid("A", &BTreeSet::new()).unwrap()
-        );
+        assert_eq!(view.entries[0].uid, 1);
         assert!(!view.fork);
         let second = store
             .commit_mailbox("acct", "box", &[mail("B", b"world")], &state("s2"))
