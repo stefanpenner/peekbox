@@ -2,7 +2,7 @@
 
 Branch: cache-metric-e2e
 Base: e3d9b195e386ce38ac43e43e9fd096487a2eeee3
-Tip: faea582f832177d9b73acb8f8f5a5bacd0314a39
+Tip: d17d4802dabc9297a38d987c332f457c52b7e200
 This note is the next commit. It does not change the code.
 
 A warm read records no Garage sample.
@@ -19,9 +19,19 @@ Before the move, the second read recorded HEAD 2.
 The mailbox had one blob.
 The extra sample was one HEAD for that blob.
 
+SharedStore forwards note_fork to the inner reader.
+The live store is SharedStore around Metered.
+read_mailbox calls note_fork on that store.
+The test builds that store with metered_store.
+
 Test:
 
+- store::tests::one_fork_read_adds_one_to_the_fork_total
 - store::tests::a_second_read_does_not_grow_the_head_metric
+
+The first fork read adds 1 to peekbox_manifest_fork_total.
+The second read adds 1 more. The total is 2.
+Before the forward, that series stayed absent.
 
 The inner-store count test stays.
 That test is store::tests::a_shared_store_keeps_the_cache_across_reads.
