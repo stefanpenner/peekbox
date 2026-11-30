@@ -65,7 +65,8 @@ async fn serve_config(path: &str) -> Result<(), Error> {
     let settings = config.settings();
     let store = config.take_store().ok_or_else(Error::store)?;
     let opened = S3Store::open(store.into_s3()).map_err(|_| Error::store())?;
-    let bound = serve(settings, tls, SharedStore::new(opened)).await?;
+    let poll = settings.idle_poll();
+    let bound = serve(settings, tls, SharedStore::new(opened, poll)).await?;
     tokio::signal::ctrl_c().await.map_err(|_| Error::signal())?;
     drop(bound);
     Ok(())

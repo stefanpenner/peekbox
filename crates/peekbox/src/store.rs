@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use peekbox_metrics::Metrics;
 use peekbox_store::{Cached, ListedManifest, MailboxList, ReadStore};
@@ -27,10 +27,10 @@ impl<S> Clone for SharedStore<S> {
 }
 
 impl<S> SharedStore<S> {
-    /// Share `store` with every socket.
-    pub fn new(store: S) -> Self {
+    /// Share `store` with every socket. `poll` is the list window.
+    pub fn new(store: S, poll: Duration) -> Self {
         Self {
-            inner: Arc::new(Cached::process(store)),
+            inner: Arc::new(Cached::process(store, poll)),
         }
     }
 }
@@ -268,7 +268,10 @@ mod tests {
 
     fn wrap(store: MemoryStore) -> (Metered<SharedStore<MemoryStore>>, Arc<Metrics>) {
         let metrics = Arc::new(Metrics::new());
-        let metered = Metered::new(SharedStore::new(store), Arc::clone(&metrics));
+        let metered = Metered::new(
+            SharedStore::new(store, std::time::Duration::from_secs(30)),
+            Arc::clone(&metrics),
+        );
         (metered, metrics)
     }
 
@@ -582,7 +585,7 @@ mod tests {
     #[test]
     fn a_shared_store_keeps_the_cache_across_reads() {
         let counts = Counting::new(committed());
-        let shared = SharedStore::new(counts.clone());
+        let shared = SharedStore::new(counts.clone(), std::time::Duration::from_secs(30));
         let view = read_mailbox(&shared, "ada", "inbox", None).expect("read");
         assert_eq!(view.entries.len(), 1);
         let lists = counts.lists();

@@ -1,5 +1,5 @@
 //! Mailbox read cache.
-//! A list expires after 30 seconds. A manifest body stays. A verified blob size stays.
+//! A list expires after the poll window. A manifest body stays. A verified blob size stays.
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -13,8 +13,6 @@ use crate::catalog::MailboxList;
 use crate::error::Error;
 use crate::key::{parse_manifest_key, sha256_hex};
 use crate::store::{ListedManifest, ReadStore};
-
-const DEFAULT_POLL: Duration = Duration::from_secs(30);
 
 /// Reader that reuses a list, a manifest body, and a verified blob size.
 #[must_use]
@@ -54,11 +52,11 @@ struct ListHit {
 }
 
 impl<S> Cached<S> {
-    /// Process cache. The list window is 30 seconds.
-    pub fn process(inner: S) -> Self {
+    /// Process cache. `poll` is the list window.
+    pub fn process(inner: S, poll: Duration) -> Self {
         Self {
             inner,
-            poll_ms: poll_ms(DEFAULT_POLL),
+            poll_ms: poll_ms(poll),
             clock: Clock::System(Instant::now()),
             state: Mutex::new(State::default()),
         }
@@ -97,15 +95,24 @@ impl<S> Cached<S> {
     ) -> Vec<ListedManifest> {
         let mut state = self.lock();
         let id = (account.to_string(), mailbox.to_string());
-        if let Some(hit) = state.lists.get(&id) {
-            if fresh(hit, self.clock.ms(), self.poll_ms) {
-                return hit.rows.clone();
-            }
+        let now = self.clock.ms();
+        let merged = state.lists.get(&id).and_then(|hit| {
+            fresh(hit, now, self.poll_ms).then(|| (hit.at_ms, merge_rows(&hit.rows, &rows)))
+        });
+        if let Some((at_ms, rows)) = merged {
+            state.lists.insert(
+                id,
+                ListHit {
+                    at_ms,
+                    rows: rows.clone(),
+                },
+            );
+            return rows;
         }
         state.lists.insert(
             id,
             ListHit {
-                at_ms: self.clock.ms(),
+                at_ms: now,
                 rows: rows.clone(),
             },
         );
@@ -144,6 +151,21 @@ fn poll_ms(poll: Duration) -> u64 {
 
 fn fresh(hit: &ListHit, now: u64, poll_ms: u64) -> bool {
     now.saturating_sub(hit.at_ms) < poll_ms
+}
+
+/// Keep every stored key. Add every key from this list. The same key keeps the later time.
+fn merge_rows(kept: &[ListedManifest], incoming: &[ListedManifest]) -> Vec<ListedManifest> {
+    let mut rows: Vec<ListedManifest> = Vec::with_capacity(kept.len() + incoming.len());
+    for row in kept.iter().chain(incoming) {
+        if let Some(found) = rows.iter_mut().find(|item| item.key == row.key) {
+            if row.written_unix > found.written_unix {
+                found.written_unix = row.written_unix;
+            }
+            continue;
+        }
+        rows.push(row.clone());
+    }
+    rows
 }
 
 fn body_matches(key: &str, body: &[u8]) -> bool {
@@ -253,7 +275,7 @@ mod tests {
     use crate::manifest::{Entry, Kind, Manifest};
     use crate::memory::MemoryStore;
     use crate::policy::Policy;
-    use crate::store::{read_mailbox, CommitStore, ReadStore};
+    use crate::store::{read_mailbox, CommitStore, ListedManifest, ReadStore};
     use crate::test_state::state;
     use crate::view::VisibleView;
 
@@ -358,7 +380,11 @@ mod tests {
     }
 
     fn advance(now: &AtomicU64) {
-        let step = u64::try_from(POLL.as_millis()).unwrap();
+        advance_by(now, POLL);
+    }
+
+    fn advance_by(now: &AtomicU64, poll: Duration) {
+        let step = u64::try_from(poll.as_millis()).unwrap();
         now.fetch_add(step, Ordering::Relaxed);
     }
 
@@ -411,6 +437,54 @@ mod tests {
 
     fn ids(view: &VisibleView) -> Vec<String> {
         view.entries.iter().map(|row| row.jmap_id.clone()).collect()
+    }
+
+    fn listed(key: &str) -> ListedManifest {
+        ListedManifest {
+            key: key.to_string(),
+            written_unix: None,
+        }
+    }
+
+    #[test]
+    fn a_newer_list_stays_when_an_older_list_was_stored_first() {
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, clock());
+        let _ = cached.keep_list("acct", "box", vec![listed("old")]);
+        let got = cached.keep_list("acct", "box", vec![listed("old"), listed("new")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["old", "new"]);
+    }
+
+    #[test]
+    fn a_later_older_list_does_not_erase_a_newer_key() {
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, clock());
+        let _ = cached.keep_list("acct", "box", vec![listed("old"), listed("new")]);
+        let got = cached.keep_list("acct", "box", vec![listed("old")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["old", "new"]);
+        let stored = cached.known_list("acct", "box").unwrap();
+        assert!(stored.iter().any(|row| row.key == "new"));
+    }
+
+    #[test]
+    fn a_one_second_window_sees_a_new_key() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide()).unwrap();
+        commit(&store, "box", "A", b"hello", "s1");
+        let now = clock();
+        let poll = Duration::from_secs(1);
+        let cached = Cached::with_clock(Counting::new(store.clone()), poll, Arc::clone(&now));
+        let first = read_mailbox(&cached, "acct", "box", None).unwrap();
+        commit(&store, "box", "B", b"world", "s2");
+        let hidden = read_mailbox(&cached, "acct", "box", None).unwrap();
+        assert_eq!(ids(&hidden), vec!["A".to_string()]);
+        advance_by(&now, poll);
+        let second = read_mailbox(&cached, "acct", "box", None).unwrap();
+        let plain = read_mailbox(&store, "acct", "box", None).unwrap();
+        assert_eq!(second, plain);
+        assert_eq!(ids(&second), vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(second.entries[0].uid, first.entries[0].uid);
+        assert_eq!(second.uidnext, plain.uidnext);
     }
 
     #[test]
