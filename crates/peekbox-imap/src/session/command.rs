@@ -239,6 +239,15 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn status(
+        &mut self,
+        tag: &Tag<'_>,
+        mailbox: &Mailbox<'_>,
+        item_names: &[StatusDataItemName],
+    ) -> Vec<u8> {
+        self.with_exists(tag, |session| session.status_now(tag, mailbox, item_names))
+    }
+
+    fn status_now(
         &self,
         tag: &Tag<'_>,
         mailbox: &Mailbox<'_>,
@@ -274,6 +283,16 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn fetch(
+        &mut self,
+        tag: &Tag<'_>,
+        set: &imap_codec::imap_types::sequence::SequenceSet,
+        spec: &imap_codec::imap_types::fetch::MacroOrMessageDataItemNames<'_>,
+        uid: bool,
+    ) -> Vec<u8> {
+        self.with_exists(tag, |session| session.fetch_now(tag, set, spec, uid))
+    }
+
+    fn fetch_now(
         &self,
         tag: &Tag<'_>,
         set: &imap_codec::imap_types::sequence::SequenceSet,
@@ -309,6 +328,18 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn search(
+        &mut self,
+        tag: &Tag<'_>,
+        charset: Option<&Charset<'_>>,
+        criteria: &[imap_codec::imap_types::search::SearchKey<'_>],
+        uid: bool,
+    ) -> Vec<u8> {
+        self.with_exists(tag, |session| {
+            session.search_now(tag, charset, criteria, uid)
+        })
+    }
+
+    fn search_now(
         &self,
         tag: &Tag<'_>,
         charset: Option<&Charset<'_>>,
@@ -340,6 +371,13 @@ impl<S: ReadStore> Session<S> {
             wire::data_line(Data::Search(search::hits(&mails, criteria, uid))),
             "search",
         )
+    }
+
+    fn with_exists(&mut self, tag: &Tag<'_>, reply: impl FnOnce(&mut Self) -> Vec<u8>) -> Vec<u8> {
+        match self.exists_bytes() {
+            Ok(ahead) => put_before(ahead, reply(self)),
+            Err(err) => no_store(tag, &err),
+        }
     }
 
     fn exists_bytes(&mut self) -> Result<Vec<u8>, Error> {
@@ -549,6 +587,11 @@ fn view_has(view: &VisibleView, uid: u32) -> bool {
     view.entries
         .binary_search_by_key(&uid, |entry| entry.uid)
         .is_ok()
+}
+
+fn put_before(mut ahead: Vec<u8>, rest: Vec<u8>) -> Vec<u8> {
+    ahead.extend(rest);
+    ahead
 }
 
 fn finish(tag: &Tag<'_>, mut bytes: Vec<u8>, text: &str) -> Vec<u8> {
@@ -1925,6 +1968,83 @@ mod tests {
         let quiet = push(&mut client, "A5 NOOP\r\n");
         assert!(!quiet.contains("EXPUNGE"), "{quiet}");
         assert!(quiet.contains("A5 OK"), "{quiet}");
+    }
+
+    #[test]
+    fn the_only_message_leaves_and_noop_expunges() {
+        let store = mailbox();
+        let mut client = Session::authenticated(store.clone(), accounts());
+        let selected = push(&mut client, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        plant_kept(&store, &[]);
+        let noop = push(&mut client, "A2 NOOP\r\n");
+        assert!(noop.contains("* 1 EXPUNGE"), "{noop}");
+        assert!(noop.contains("A2 OK"), "{noop}");
+        assert!(!noop.contains("NO"), "{noop}");
+    }
+
+    #[test]
+    fn fetch_expunges_the_first_message_and_keeps_the_uid() {
+        let store = two_message_store();
+        let mut client = Session::authenticated(store.clone(), accounts());
+        let selected = push(&mut client, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        let uid = plant_kept(&store, &["B"]);
+        let fetched = push(&mut client, "C3 FETCH 1:* (UID FLAGS)\r\n");
+        assert!(fetched.contains("* 1 EXPUNGE"), "{fetched}");
+        assert!(fetched.contains(&uid.to_string()), "{fetched}");
+        assert!(fetched.contains("C3 OK"), "{fetched}");
+        assert!(!fetched.contains("NO"), "{fetched}");
+    }
+
+    fn plant_kept(store: &MemoryStore, keep: &[&str]) -> u32 {
+        let view = peekbox_store::read_mailbox(store, "acct", "inbox", None).expect("view");
+        let entries: Vec<_> = view
+            .entries
+            .iter()
+            .filter(|entry| keep.contains(&entry.jmap_id.as_str()))
+            .cloned()
+            .collect();
+        let uid = entries.first().map(|entry| entry.uid).unwrap_or(0);
+        let seq = store
+            .list_manifests("acct", "inbox")
+            .expect("list")
+            .iter()
+            .filter_map(|key| key::parse_manifest_key(key).map(|parsed| parsed.seq))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let state = JmapState::new("s9", "m", "c", "a").expect("state");
+        let snap = Manifest {
+            v: 1,
+            seq,
+            parent: view.seq,
+            kind: Kind::Snapshot,
+            account: "acct".to_string(),
+            mailbox: "inbox".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(state.clone()),
+            entries: entries.clone(),
+        };
+        let confirm = Manifest {
+            v: 1,
+            seq: seq + 1,
+            parent: seq,
+            kind: Kind::Confirm,
+            account: "acct".to_string(),
+            mailbox: "inbox".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(state),
+            entries,
+        };
+        for manifest in [snap, confirm] {
+            let body = manifest.canonical().expect("body");
+            let key = key::manifest_key("", "acct", "inbox", manifest.seq, &hash16(&body));
+            store.plant(&key, &body);
+        }
+        uid
     }
 
     #[test]

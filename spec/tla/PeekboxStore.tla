@@ -822,11 +822,15 @@ PruneSafe ==
        /\ (cm.e1 = 0 \/ gh.cov1CC)
        /\ (cm.e2 = 0 \/ gh.cov2CC)
 
+\* A young pin may lose an id that the newest snapshot omits.
+\* A member that the snapshot still holds stays in the view.
 PinOk ==
   \/ ~ rd.pinOn
   \/ now - rd.pinT >= MaxPin
-  \/ /\ (rd.p1 = 0 \/ View.w1 # 0)
-     /\ (rd.p2 = 0 \/ View.w2 # 0)
+  \/ /\ (rd.p1 = 0 \/ View.w1 # 0 \/ (HasSnap /\ Newest.e1 = 0))
+     /\ (rd.p2 = 0 \/ View.w2 # 0 \/ (HasSnap /\ Newest.e2 = 0))
+     /\ ((HasSnap /\ Newest.e1 # 0) => View.w1 # 0)
+     /\ ((HasSnap /\ Newest.e2 # 0) => View.w2 # 0)
 
 RetentionWindow == Retention > MaxPin
 

@@ -18,7 +18,8 @@ struct Parsed<'a> {
 /// # Errors
 ///
 /// Returns missing when a listed key is still missing after the second list.
-/// Returns shrunk when the pin is not covered. That error does not change the pin.
+/// Returns shrunk when a pin id is on no loaded manifest. That error does not change the pin.
+/// A pin id that a loaded manifest has, and that the view omits, is not an error.
 pub fn mailbox<S: ReadStore + ?Sized>(
     store: &S,
     account: &str,
@@ -27,18 +28,33 @@ pub fn mailbox<S: ReadStore + ?Sized>(
 ) -> Result<VisibleView, Error> {
     let loaded = load_stable(store, account, mailbox)?;
     let parsed = parse_bodies(&loaded);
+    let known = pin.is_some().then(|| manifest_ids(&parsed));
     let sizes = blob_sizes(store, &parsed)?;
     let view = read_kept(kept_manifests(account, mailbox, parsed, &sizes))?.view;
     store.note_fork(account, mailbox, view.fork);
-    if let Some(pin) = pin {
-        let covered = pin
-            .iter()
-            .all(|id| view.entries.iter().any(|entry| entry.jmap_id == *id));
-        if !covered {
+    if let (Some(pin), Some(known)) = (pin, known.as_ref()) {
+        if pin_lost(pin, &view, known) {
             return Err(Error::shrunk());
         }
     }
     Ok(view)
+}
+
+fn manifest_ids(parsed: &[Parsed<'_>]) -> BTreeSet<String> {
+    parsed
+        .iter()
+        .flat_map(|item| {
+            item.manifest
+                .entries
+                .iter()
+                .map(|entry| entry.jmap_id.clone())
+        })
+        .collect()
+}
+
+fn pin_lost(pin: &BTreeSet<String>, view: &VisibleView, known: &BTreeSet<String>) -> bool {
+    pin.iter()
+        .any(|id| !view.entries.iter().any(|entry| entry.jmap_id == *id) && !known.contains(id))
 }
 
 fn load_stable<S: ReadStore + ?Sized>(

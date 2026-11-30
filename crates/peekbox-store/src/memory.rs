@@ -1132,6 +1132,92 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_omit_is_not_a_pin_error() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "box",
+                &[mail("A", b"hello"), mail("B", b"world")],
+                &state("s1"),
+            )
+            .unwrap();
+        plant_kept(&store, &["B"]);
+        let mut pin = BTreeSet::new();
+        pin.insert("A".to_string());
+        let view = read_mailbox(&store, "acct", "box", Some(&pin)).unwrap();
+        assert!(view.entries.iter().all(|entry| entry.jmap_id != "A"));
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].jmap_id, "B");
+        assert!(pin.contains("A"));
+        assert_eq!(pin.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_snapshot_is_not_a_pin_error() {
+        let store = MemoryStore::new("");
+        store.set_policy(wide_policy()).unwrap();
+        let _ = store
+            .commit_mailbox("acct", "box", &[mail("A", b"hello")], &state("s1"))
+            .unwrap();
+        plant_kept(&store, &[]);
+        let mut pin = BTreeSet::new();
+        pin.insert("A".to_string());
+        let view = read_mailbox(&store, "acct", "box", Some(&pin)).unwrap();
+        assert!(view.entries.is_empty());
+        assert!(pin.contains("A"));
+        assert_eq!(pin.len(), 1);
+    }
+
+    fn plant_kept(store: &MemoryStore, keep: &[&str]) {
+        let view = read_mailbox(store, "acct", "box", None).unwrap();
+        let entries: Vec<_> = view
+            .entries
+            .iter()
+            .filter(|entry| keep.contains(&entry.jmap_id.as_str()))
+            .cloned()
+            .collect();
+        let seq = store
+            .list_manifests("acct", "box")
+            .unwrap()
+            .iter()
+            .filter_map(|key| key::parse_manifest_key(key).map(|parsed| parsed.seq))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let snap = Manifest {
+            v: 1,
+            seq,
+            parent: view.seq,
+            kind: Kind::Snapshot,
+            account: "acct".to_string(),
+            mailbox: "box".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(state("s9")),
+            entries: entries.clone(),
+        };
+        let confirm = Manifest {
+            v: 1,
+            seq: seq + 1,
+            parent: seq,
+            kind: Kind::Confirm,
+            account: "acct".to_string(),
+            mailbox: "box".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(state("s9")),
+            entries,
+        };
+        for manifest in [snap, confirm] {
+            let body = manifest.canonical().unwrap();
+            let key = key::manifest_key("", "acct", "box", manifest.seq, &key::hash16(&body));
+            store.plant(&key, &body);
+        }
+    }
+
+    #[test]
     fn mailbox_list_and_contacts_round_trip() {
         let store = MemoryStore::new("");
         store.set_policy(wide_policy()).unwrap();

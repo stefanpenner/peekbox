@@ -215,7 +215,7 @@ The selector is `peekbox_store::prune::select_prune`. The input is a list of man
 
 After a prune the writer PUTs `{prefix}/admin/{account}/{mailbox}/prune.json`. The body is `{"v":1,"last_prune_unix":0,"pruned_total":0}`. The writer may replace this object. This is not a DELETE.
 
-A reader that starts at the newest snapshot still sees every `jmap_id` that was visible before the prune. Later manifests only extend the entry list. Blobs remain.
+A prune does not change the view. A later snapshot may omit an id. A later manifest that descends from that snapshot may add an id. Blobs remain.
 
 Alert when the manifest count is greater than `manifest_count_alert`. The default is 10000.
 
