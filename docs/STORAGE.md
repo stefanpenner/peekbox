@@ -184,14 +184,14 @@ The function is `peekbox_store::view::visible_view`.
 2. Load each object. Skip a manifest that is not valid JSON or that fails validation.
 3. Skip a manifest that is not complete. The reader never emits an entry from an incomplete manifest.
 4. A manifest with no child in the complete set is not confirmed. The reader does not use it as the visible tip.
-5. The visible `jmap_id` set is the newest confirmed snapshot, plus each manifest that descends from that snapshot. A newer snapshot omits an id. That id leaves the folder. This is not a fork. Blobs stay.
+5. The visible `jmap_id` set is the entries on the chain tip. The tip may be a delta, a snapshot, or a confirm. An id the tip omits leaves the folder. An ancestor snapshot does not put that id back. A later delta may omit an id. A later manifest may add an id. A fork keeps an id that a confirmed sibling holds. That omission is not a fork. Blobs stay.
 6. When several confirmed children share a parent, record a fork and follow the lowest key for the flags of a shared `jmap_id`.
 7. The IMAP wire uid of a `jmap_id` is the stored `uid` on the oldest key that holds that id. A later manifest does not change that uid. A flag change keeps that uid.
 8. `UIDNEXT` is the `uidnext` on the visible manifest. `UIDNEXT` is greater than every uid in the view. A uid greater than or equal to `UIDNEXT` is invalid. The view does not use one past the highest uid.
 9. One `confirm` and one later `snapshot` may share a `parent`. That pair is one chain. The view fork stays false. A `snapshot` with no child is not a fork. A `delta` with no child is not a fork. A `delta` that has a child on that chain `parent` is a fork. A second `snapshot` that has a child and shares that `parent` is a fork. A second `confirm` that shares that `parent` is a fork. A confirmed manifest that is not an ancestor of the newest snapshot and is not on the walk is a fork.
 10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is the `uidvalidity` on the visible manifest.
 
-The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. An id that the newest snapshot omits leaves the folder. A remaining id keeps its uid.
+The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. An id that the chain tip omits leaves the folder. A remaining id keeps its uid.
 
 A new key that sorts before a key the reader already has is outside that property. TLA config `Reorder` checks it. A counterexample is a finding. Do not drop the invariant.
 
@@ -201,7 +201,7 @@ When a manifest GET returns not-found, LIST again. Start again at the newest con
 
 ## Removal
 
-A newer snapshot omits an id. That id leaves the folder. Blobs stay.
+The chain tip is the id set. The tip may be a delta, a snapshot, or a confirm. An id the tip omits leaves the folder. An ancestor snapshot does not put that id back. A later delta may omit an id. A later manifest may add an id. A fork keeps an id that a confirmed sibling holds. A prune does not change the view. Blobs stay.
 
 ## Compact and prune
 
@@ -215,7 +215,7 @@ The selector is `peekbox_store::prune::select_prune`. The input is a list of man
 
 After a prune the writer PUTs `{prefix}/admin/{account}/{mailbox}/prune.json`. The body is `{"v":1,"last_prune_unix":0,"pruned_total":0}`. The writer may replace this object. This is not a DELETE.
 
-A prune does not change the view. A later snapshot may omit an id. A later manifest that descends from that snapshot may add an id. Blobs remain.
+A prune does not change the view. The chain tip is the id set. A later delta may omit an id. A later manifest may add an id. Blobs remain.
 
 Alert when the manifest count is greater than `manifest_count_alert`. The default is 10000.
 

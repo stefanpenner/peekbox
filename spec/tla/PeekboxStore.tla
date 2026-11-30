@@ -145,22 +145,15 @@ Loaded ==
 
 ConfirmedLoaded == { m \in Loaded : IsConfirmed(m) }
 
-Extends(m, a1, a2) ==
-  /\ (a1 = 0 \/ m.e1 = a1)
-  /\ (a2 = 0 \/ m.e2 = a2)
-
-Kids(cur, a1, a2) ==
+Kids(cur) ==
   { m \in ConfirmedLoaded :
       /\ m.parent = cur
-      /\ m.seq > cur
-      /\ Extends(m, a1, a2) }
+      /\ m.seq > cur }
 
 RECURSIVE Walk(_)
 Walk(stack) ==
   LET cur == stack.seq
-      a1 == stack.e1
-      a2 == stack.e2
-      ks == Kids(cur, a1, a2)
+      ks == Kids(cur)
   IN IF \/ stack.n >= 4
         \/ ks = {}
      THEN stack
@@ -183,18 +176,22 @@ WalkFrom ==
   ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0,
               n |-> 0, multi |-> FALSE, seen |-> {} ])
 
-\* Ids come from the newest confirmed snapshot and from manifests that descend from it.
-\* No confirmed snapshot: every complete manifest supplies its ids.
-M0 == IF HasSnap THEN {Newest} ELSE VisibleComplete
-M1 == M0 \cup { m \in VisibleComplete : \E p \in M0 : m.parent = p.seq /\ m # p }
-M2 == M1 \cup { m \in VisibleComplete : \E p \in M1 : m.parent = p.seq /\ m # p }
-M3 == M2 \cup { m \in VisibleComplete : \E p \in M2 : m.parent = p.seq /\ m # p }
-M4 == M3 \cup { m \in VisibleComplete : \E p \in M3 : m.parent = p.seq /\ m # p }
-M5 == M4 \cup { m \in VisibleComplete : \E p \in M4 : m.parent = p.seq /\ m # p }
-M6 == M5 \cup { m \in VisibleComplete : \E p \in M5 : m.parent = p.seq /\ m # p }
-Members == M6
+\* Confirmed siblings the walk did not follow.
+Sides ==
+  { m \in ConfirmedLoaded :
+      /\ m \notin WalkFrom.seen
+      /\ \E p \in WalkFrom.seen : m.parent = p.seq }
 
-\* A newer snapshot omits an id. That id leaves the folder. Blobs stay.
+\* The chain tip supplies the served ids.
+\* No confirmed chain: every complete manifest supplies its ids.
+\* A fork serves an id that either confirmed side holds.
+Members ==
+  IF WalkFrom.seen = {}
+  THEN VisibleComplete
+  ELSE ({ m \in WalkFrom.seen : m.seq = WalkFrom.seq } \cup Sides)
+
+\* An id the chain tip omits leaves.
+\* An older manifest may still supply the uid when the tip keeps the id.
 Src1 == { m \in Members : m.e1 # 0 }
 Src2 == { m \in Members : m.e2 # 0 }
 
@@ -822,15 +819,30 @@ PruneSafe ==
        /\ (cm.e1 = 0 \/ gh.cov1CC)
        /\ (cm.e2 = 0 \/ gh.cov2CC)
 
-\* A young pin may lose an id that the newest snapshot omits.
-\* A member that the snapshot still holds stays in the view.
+\* The chain tip omits an id. A young pin may lose that id.
+\* A member that the tip still holds stays in the view.
+\* A fork still serves an id that either confirmed side holds.
+\* An id that only an ancestor holds may leave.
+Dropped1 ==
+  /\ WalkFrom.seen # {}
+  /\ WalkFrom.e1 = 0
+  /\ \A m \in Sides : m.e1 = 0
+Dropped2 ==
+  /\ WalkFrom.seen # {}
+  /\ WalkFrom.e2 = 0
+  /\ \A m \in Sides : m.e2 = 0
+Kept1 == WalkFrom.e1 # 0 \/ \E m \in Sides : m.e1 # 0
+Kept2 == WalkFrom.e2 # 0 \/ \E m \in Sides : m.e2 # 0
+
 PinOk ==
   \/ ~ rd.pinOn
   \/ now - rd.pinT >= MaxPin
-  \/ /\ (rd.p1 = 0 \/ View.w1 # 0 \/ (HasSnap /\ Newest.e1 = 0))
-     /\ (rd.p2 = 0 \/ View.w2 # 0 \/ (HasSnap /\ Newest.e2 = 0))
-     /\ ((HasSnap /\ Newest.e1 # 0) => View.w1 # 0)
-     /\ ((HasSnap /\ Newest.e2 # 0) => View.w2 # 0)
+  \/ /\ (rd.p1 = 0 \/ View.w1 # 0 \/ Dropped1)
+     /\ (rd.p2 = 0 \/ View.w2 # 0 \/ Dropped2)
+     /\ (Kept1 => View.w1 # 0)
+     /\ (Kept2 => View.w2 # 0)
+     /\ (Dropped1 => View.w1 = 0)
+     /\ (Dropped2 => View.w2 = 0)
 
 RetentionWindow == Retention > MaxPin
 

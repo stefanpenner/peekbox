@@ -1,4 +1,4 @@
-//! Visible mailbox view. Start at the newest confirmed snapshot.
+//! Visible mailbox view. The chain tip supplies the ids.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,8 +49,10 @@ pub(crate) struct ChainRead {
 
 /// Build the view. Invalid and incomplete manifests are skipped.
 ///
-/// The view is the newest confirmed snapshot, plus each manifest that descends from it.
-/// An id that only an older snapshot has is absent. That omission is a removal, not a fork.
+/// The ids are the entries on the chain tip. The tip may be a delta, a snapshot, or a confirm.
+/// An id the tip omits is absent. An ancestor snapshot does not put that id back.
+/// That omission is a removal, not a fork.
+/// A fork keeps an id that a confirmed sibling holds.
 /// The wire uid is the stored uid. The oldest key that holds the id claims it.
 /// A confirm stamp shares its parent with the next data manifest.
 /// Fork counts confirmed manifests, so that pair is not a fork.
@@ -101,24 +103,8 @@ pub(crate) fn read_kept(items: Vec<(String, Manifest)>) -> Result<ChainRead, Err
 }
 
 fn finish(loaded: &[Loaded]) -> Result<ChainRead, Error> {
-    let links: Vec<Link<'_>> = loaded
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.confirmed)
-        .map(|(id, item)| Link {
-            id,
-            key: item.key.as_str(),
-            seq: item.manifest.seq,
-            parent: item.manifest.parent,
-        })
-        .collect();
-    let start = newest_snapshot(loaded).map(|id| Link {
-        id,
-        key: loaded[id].key.as_str(),
-        seq: loaded[id].manifest.seq,
-        parent: loaded[id].manifest.parent,
-    });
-    let scanned = walk(start, &links);
+    let links = confirmed_links(loaded);
+    let scanned = walk(snapshot_link(loaded), &links);
     let chain: Vec<String> = scanned
         .chain
         .iter()
@@ -315,37 +301,45 @@ fn newest_snapshot(loaded: &[Loaded]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-/// Newest confirmed snapshot, plus manifests reached by parent seq.
-/// No confirmed snapshot: every loaded index.
-fn member_indexes(loaded: &[Loaded]) -> BTreeSet<usize> {
-    let Some(start) = newest_snapshot(loaded) else {
-        return (0..loaded.len()).collect();
-    };
-    let mut children: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for (index, item) in loaded.iter().enumerate() {
-        children
-            .entry(item.manifest.parent)
-            .or_default()
-            .push(index);
+fn confirmed_links(loaded: &[Loaded]) -> Vec<Link<'_>> {
+    loaded
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.confirmed)
+        .map(|(id, item)| Link {
+            id,
+            key: item.key.as_str(),
+            seq: item.manifest.seq,
+            parent: item.manifest.parent,
+        })
+        .collect()
+}
+
+fn snapshot_link(loaded: &[Loaded]) -> Option<Link<'_>> {
+    newest_snapshot(loaded).map(|id| Link {
+        id,
+        key: loaded[id].key.as_str(),
+        seq: loaded[id].manifest.seq,
+        parent: loaded[id].manifest.parent,
+    })
+}
+
+/// Chain tip, plus each confirmed sibling the walk did not follow.
+/// No confirmed chain: every loaded index.
+fn live_indexes(loaded: &[Loaded]) -> Vec<usize> {
+    let scanned = walk(snapshot_link(loaded), &confirmed_links(loaded));
+    let mut tips: Vec<usize> = scanned.chain.last().copied().into_iter().collect();
+    tips.extend(scanned.losing);
+    if tips.is_empty() {
+        (0..loaded.len()).collect()
+    } else {
+        tips
     }
-    let mut members = BTreeSet::from([start]);
-    let mut pending = vec![loaded[start].manifest.seq];
-    while let Some(seq) = pending.pop() {
-        let Some(kids) = children.get(&seq) else {
-            continue;
-        };
-        for index in kids {
-            if members.insert(*index) {
-                pending.push(loaded[*index].manifest.seq);
-            }
-        }
-    }
-    members
 }
 
 fn live_ids(loaded: &[Loaded]) -> BTreeSet<&str> {
     let mut ids = BTreeSet::new();
-    for index in member_indexes(loaded) {
+    for index in live_indexes(loaded) {
         for entry in &loaded[index].manifest.entries {
             ids.insert(entry.jmap_id.as_str());
         }
@@ -671,6 +665,46 @@ mod tests {
         assert_eq!(ids(&got), vec![("A".to_string(), 1)]);
         assert!(!got.fork);
         assert_eq!(got.uidnext, 2);
+        assert_eq!(got.uidvalidity, 1);
+    }
+
+    #[test]
+    fn a_later_confirmed_delta_omits_an_id_and_is_not_a_fork() {
+        let snap = manifest(
+            1,
+            0,
+            Kind::Snapshot,
+            Some("s1"),
+            vec![entry(1, "A"), entry(2, "B")],
+            12,
+        );
+        let stamp = manifest(
+            2,
+            1,
+            Kind::Confirm,
+            Some("s1"),
+            vec![entry(1, "A"), entry(2, "B")],
+            12,
+        );
+        let delta = manifest(3, 1, Kind::Delta, None, vec![entry(2, "B")], 12);
+        let delta_stamp = manifest(4, 3, Kind::Confirm, Some("s2"), vec![entry(2, "B")], 12);
+        let got = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
+        assert_eq!(ids(&got), vec![("B".to_string(), 2)]);
+        assert!(!got.fork);
+        assert_eq!(got.uidnext, 12);
+        assert_eq!(got.uidvalidity, 1);
+    }
+
+    #[test]
+    fn a_later_confirmed_delta_with_no_entries_is_empty() {
+        let snap = manifest(1, 0, Kind::Snapshot, Some("s1"), vec![entry(1, "A")], 4);
+        let stamp = manifest(2, 1, Kind::Confirm, Some("s1"), vec![entry(1, "A")], 4);
+        let delta = manifest(3, 1, Kind::Delta, None, vec![], 4);
+        let delta_stamp = manifest(4, 3, Kind::Confirm, Some("s2"), vec![], 4);
+        let got = view(&[raw(&snap), raw(&stamp), raw(&delta), raw(&delta_stamp)]);
+        assert!(got.entries.is_empty());
+        assert!(!got.fork);
+        assert_eq!(got.uidnext, 4);
         assert_eq!(got.uidvalidity, 1);
     }
 
