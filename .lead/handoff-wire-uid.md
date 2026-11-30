@@ -1,30 +1,56 @@
 # wire-uid handoff
 
-Branch: wire-uid
-Base: a2032f1f14026af8de4a07ac8217b51b87ca2b79
-Code tip: 1f7c80132ae1b8b314a03e20bb86d39acdd8be0b
+Branch: wire-uid-e2e
+Base: 351f98e4825d592bd90f37d3a6d82aee9ac3b47c
+Code tip: b54b2c750462a2f6ca481fadd694079f9237e1ac
 This note is the next commit. It does not change the code.
 
-The oldest manifest key that contains a jmap id claims the wire uid.
-A later key does not change that uid.
-UIDVALIDITY stays 1.
-The stored merge uid is not the wire uid.
-The fix does not change flags.
+The wire uid is the uid stored on the entry.
+The oldest key that holds a jmap id claims that uid.
+A later confirmed manifest can change the flags and the internal date. It keeps the uid.
+The sequence number is the rank of the uid. The lowest uid is sequence 1.
+UIDNEXT is the uidnext on the visible manifest.
+The visible manifest is the complete manifest with the highest seq. The same seq uses the lowest key.
+UIDNEXT is greater than every uid in that mailbox. A lower value is invalid.
+UIDVALIDITY is the uidvalidity on that same manifest.
+Two readers of the same manifest return the same uid.
 
 Test in crates/peekbox-store/src/view.rs:
 
-- view::tests::a_later_key_keeps_the_older_id_wire_uid
+- view::tests::stored_uids_stay_and_uidnext_stays_on_the_manifest
 
-Id c91ff961dafb8451 keeps uid 4033028291.
-A later key adds id c3e6ad9eba522318.
-The new id gets a different uid.
-Before the fix, the older id uid became 2936836857.
-After the fix, the older id uid stays 4033028291.
+A manifest uid 10 and a later uid 11 stay 10 and 11.
+UIDNEXT stays 12 when the manifest says 12.
+
+The fork read test in crates/peekbox/src/store.rs uses uidnext 3.
+The mailbox holds stored uids 1 and 2. The confirm copies uidnext 3.
+The fork count still increases.
 
 Commands use toolchain 1.98.1 and CARGO_TARGET_DIR=/Users/stef/.cache/cargo-target.
-The directory is crates/peekbox-store.
 
-- rustcheck crates/peekbox-store --clippy passed. fmt, clippy, and the crate tests were ok.
-- cargo clippy --manifest-path crates/peekbox-store/Cargo.toml --all-targets -- -W clippy::pedantic passed.
+- rustcheck --clippy . passed in crates/peekbox-store.
+- rustcheck --clippy . passed in crates/peekbox-imap.
+- rustcheck --clippy . passed in crates/peekbox.
+- lake build passed in spec/lean. The build has no sorry.
 
-The new test passed. The other peekbox-store tests passed.
+TLA invariant ServedIsStored checks that the served uid equals the stored uid.
+ForkDetected and ChainStays stay in both configs.
+
+## Prefix
+
+- Status: pass
+- Generated states: 3212819
+- Distinct states: 797364
+- Depth: 20
+- Fingerprint collision estimate: 1.0E-7 optimistic, 2.6E-7 on the actual fingerprints
+- Metadir: /tmp/tlc-wire-prefix2
+- Finished in 01h 45min at 2026-11-29 19:38:57
+
+## Reorder
+
+Reorder TLC is still running.
+
+- Pid: 53952
+- Metadir: /tmp/tlc-wire-reorder2
+- Config: spec/tla/Reorder.cfg
+- Elapsed: 01h 59min at the handoff
