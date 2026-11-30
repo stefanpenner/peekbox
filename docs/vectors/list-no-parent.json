@@ -1,0 +1,15 @@
+{
+  "kind": "list",
+  "ok": false,
+  "body": {
+    "v": 1,
+    "seq": 1,
+    "parent": 0,
+    "kind": "delta",
+    "account": "acct",
+    "uidvalidity": 1,
+    "rows": [
+      {"id": "arc", "name": "Archive", "role": "archive"}
+    ]
+  }
+}

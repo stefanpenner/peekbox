@@ -1,0 +1,21 @@
+{
+  "kind": "list",
+  "ok": true,
+  "body": {
+    "v": 1,
+    "seq": 1,
+    "parent": 0,
+    "kind": "snapshot",
+    "account": "acct",
+    "uidvalidity": 1,
+    "jmap_state": {
+      "AddressBook": "a1",
+      "ContactCard": "c1",
+      "Email": "s1",
+      "Mailbox": "m1"
+    },
+    "rows": [
+      {"id": "in", "name": "Inbox", "role": "inbox", "parent": null}
+    ]
+  }
+}

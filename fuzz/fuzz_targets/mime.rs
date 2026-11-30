@@ -29,6 +29,7 @@ fn mailbox(body: &[u8]) -> Option<MemoryStore> {
         id: "inbox".to_string(),
         name: "Inbox".to_string(),
         role: Some(MailboxRole::Inbox),
+        parent: None,
     };
     let _ = store.commit_mailbox_list("acct", &[row], &state).ok()?;
     let mail = MailIn {

@@ -14,11 +14,46 @@ use crate::manifest::{
 };
 use crate::view::{self, Link};
 
-/// Mailbox role. Only inbox has a name.
+/// Mailbox role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailboxRole {
     /// The inbox.
     Inbox,
+    /// The archive.
+    Archive,
+    /// The drafts box.
+    Drafts,
+    /// The sent box.
+    Sent,
+    /// The junk box.
+    Junk,
+    /// The trash box.
+    Trash,
+}
+
+impl MailboxRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Archive => "archive",
+            Self::Drafts => "drafts",
+            Self::Sent => "sent",
+            Self::Junk => "junk",
+            Self::Trash => "trash",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "inbox" => Some(Self::Inbox),
+            "archive" => Some(Self::Archive),
+            "drafts" => Some(Self::Drafts),
+            "sent" => Some(Self::Sent),
+            "junk" => Some(Self::Junk),
+            "trash" => Some(Self::Trash),
+            _ => None,
+        }
+    }
 }
 
 /// One mailbox-list row.
@@ -28,8 +63,21 @@ pub struct MailboxRow {
     pub id: String,
     /// Display name. It has no slash, star, percent, or ASCII control.
     pub name: String,
-    /// Inbox or none.
+    /// Role, or none.
     pub role: Option<MailboxRole>,
+    /// Parent mailbox id. Null means no parent.
+    pub parent: Option<String>,
+}
+
+/// One listed document the parser rejected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedDoc {
+    /// Object key.
+    pub key: String,
+    /// `list` for a mailbox list.
+    pub kind: String,
+    /// Short reason. This is not the object body.
+    pub reason: String,
 }
 
 /// Visible mailbox list.
@@ -42,6 +90,8 @@ pub struct MailboxList {
     pub fork: bool,
     /// Rows sorted by id.
     pub rows: Vec<MailboxRow>,
+    /// Listed documents that failed to parse.
+    pub rejected: Vec<RejectedDoc>,
 }
 
 /// One contact write. `vcf` and `json` are raw bytes.
@@ -114,7 +164,7 @@ pub fn commit_mailbox_list(
     state.check()?;
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::mailbox_list_prefix(&prefix, account))?;
-    let docs = load_lists(bucket, account, &listed)?;
+    let (docs, _) = load_lists(bucket, account, &listed)?;
     let current = project_lists(&docs);
     let rows = merge_rows(&current.rows, incoming)?;
     let due = compact_due_docs(&docs, bucket.now(), &bucket.policy());
@@ -164,8 +214,10 @@ pub fn commit_mailbox_list(
 pub fn load_mailbox_list(bucket: &impl Bucket, account: &str) -> Result<MailboxList, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::mailbox_list_prefix(&prefix, account))?;
-    let docs = load_lists(bucket, account, &listed)?;
-    Ok(project_lists(&docs))
+    let (docs, rejected) = load_lists(bucket, account, &listed)?;
+    let mut list = project_lists(&docs);
+    list.rejected = rejected;
+    Ok(list)
 }
 
 /// Commit contacts.
@@ -327,14 +379,23 @@ fn load_lists(
     bucket: &impl Bucket,
     account: &str,
     listed: &[Meta],
-) -> Result<Vec<StoredList>, Error> {
+) -> Result<(Vec<StoredList>, Vec<RejectedDoc>), Error> {
     let mut docs = Vec::new();
+    let mut rejected = Vec::new();
     for meta in listed {
         let Some(body) = bucket.get(&meta.key)? else {
             continue;
         };
-        let Ok(doc) = parse_list(&body) else {
-            continue;
+        let doc = match parse_list(&body) {
+            Ok(doc) => doc,
+            Err(err) => {
+                rejected.push(RejectedDoc {
+                    key: meta.key.clone(),
+                    kind: "list".to_string(),
+                    reason: err.detail().to_string(),
+                });
+                continue;
+            }
         };
         if !body_matches_key(&meta.key, &body, doc.seq, account, &doc.account) {
             continue;
@@ -355,7 +416,7 @@ fn load_lists(
             .iter()
             .any(|(key, parent)| key != &doc.key && *parent == doc.doc.seq);
     }
-    Ok(docs)
+    Ok((docs, rejected))
 }
 
 fn project_lists(docs: &[StoredList]) -> MailboxList {
@@ -364,6 +425,7 @@ fn project_lists(docs: &[StoredList]) -> MailboxList {
         seq: view.seq,
         fork: view.fork,
         rows: view.rows,
+        rejected: Vec::new(),
     }
 }
 
@@ -421,6 +483,11 @@ fn merge_rows(prev: &[MailboxRow], incoming: &[MailboxRow]) -> Result<Vec<Mailbo
 fn check_row(row: &MailboxRow) -> Result<(), Error> {
     if !valid_jmap_id(&row.id) || !valid_name(&row.name) {
         return Err(Error::invalid("mailbox row"));
+    }
+    if let Some(parent) = &row.parent {
+        if !valid_jmap_id(parent) {
+            return Err(Error::invalid("parent"));
+        }
     }
     Ok(())
 }
@@ -888,9 +955,16 @@ fn row_value(row: &MailboxRow) -> Value {
     map.insert("id".to_string(), Value::String(row.id.clone()));
     map.insert("name".to_string(), Value::String(row.name.clone()));
     map.insert(
+        "parent".to_string(),
+        match &row.parent {
+            Some(parent) => Value::String(parent.clone()),
+            None => Value::Null,
+        },
+    );
+    map.insert(
         "role".to_string(),
         match row.role {
-            Some(MailboxRole::Inbox) => Value::String("inbox".to_string()),
+            Some(role) => Value::String(role.as_str().to_string()),
             None => Value::Null,
         },
     );
@@ -906,8 +980,7 @@ fn contact_value(row: &ContactRow) -> Value {
 }
 
 fn parse_list(bytes: &[u8]) -> Result<ListDoc, Error> {
-    let raw: RawList =
-        serde_json::from_slice(bytes).map_err(|_| Error::invalid("mailbox list json"))?;
+    let raw: RawList = serde_json::from_slice(bytes).map_err(|_| list_json_error(bytes))?;
     if raw.v != 1 {
         return Err(Error::invalid("mailbox list version"));
     }
@@ -926,6 +999,7 @@ fn parse_list(bytes: &[u8]) -> Result<ListDoc, Error> {
                     id: row.id,
                     name: row.name,
                     role: parse_role(row.role.as_deref())?,
+                    parent: row.parent,
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?,
@@ -935,8 +1009,7 @@ fn parse_list(bytes: &[u8]) -> Result<ListDoc, Error> {
 }
 
 fn parse_contact(bytes: &[u8]) -> Result<ContactDoc, Error> {
-    let raw: RawContact =
-        serde_json::from_slice(bytes).map_err(|_| Error::invalid("contact json"))?;
+    let raw: RawContact = serde_json::from_slice(bytes).map_err(|_| contact_json_error(bytes))?;
     if raw.v != 1 {
         return Err(Error::invalid("contact version"));
     }
@@ -964,12 +1037,93 @@ fn parse_kind(text: &str) -> Result<Kind, Error> {
     Kind::parse(text).ok_or_else(|| Error::invalid("kind"))
 }
 
+fn required_parent<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+}
+
 fn parse_role(role: Option<&str>) -> Result<Option<MailboxRole>, Error> {
     match role {
         None => Ok(None),
-        Some("inbox") => Ok(Some(MailboxRole::Inbox)),
-        Some(_) => Err(Error::invalid("role")),
+        Some(text) => MailboxRole::parse(text)
+            .map(Some)
+            .ok_or_else(|| Error::invalid("role")),
     }
+}
+
+const LIST_KEYS: &[&str] = &[
+    "account",
+    "jmap_state",
+    "kind",
+    "parent",
+    "rows",
+    "seq",
+    "uidvalidity",
+    "v",
+];
+const ROW_KEYS: &[&str] = &["id", "name", "parent", "role"];
+const CONTACT_KEYS: &[&str] = &[
+    "account",
+    "entries",
+    "jmap_state",
+    "kind",
+    "parent",
+    "seq",
+    "v",
+];
+
+fn list_json_error(bytes: &[u8]) -> Error {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return Error::invalid("mailbox list json");
+    };
+    let Some(obj) = value.as_object() else {
+        return Error::invalid("mailbox list json");
+    };
+    if obj.contains_key("uidnext") {
+        return Error::invalid("uidnext");
+    }
+    if has_unknown(obj, LIST_KEYS) {
+        return Error::invalid("unknown");
+    }
+    if let Some(rows) = obj.get("rows").and_then(Value::as_array) {
+        for row in rows {
+            let Some(row) = row.as_object() else {
+                return Error::invalid("mailbox list json");
+            };
+            if has_unknown(row, ROW_KEYS) {
+                return Error::invalid("unknown");
+            }
+            if !row.contains_key("parent") {
+                return Error::invalid("parent");
+            }
+        }
+    }
+    Error::invalid("mailbox list json")
+}
+
+fn contact_json_error(bytes: &[u8]) -> Error {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return Error::invalid("contact json");
+    };
+    let Some(obj) = value.as_object() else {
+        return Error::invalid("contact json");
+    };
+    if obj.contains_key("uidnext") {
+        return Error::invalid("uidnext");
+    }
+    if obj.contains_key("uidvalidity") {
+        return Error::invalid("uidvalidity");
+    }
+    if has_unknown(obj, CONTACT_KEYS) {
+        return Error::invalid("unknown");
+    }
+    Error::invalid("contact json")
+}
+
+fn has_unknown(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool {
+    obj.keys().any(|key| !allowed.contains(&key.as_str()))
 }
 
 fn raw_state(raw: RawState) -> Result<JmapState, Error> {
@@ -1014,6 +1168,8 @@ struct RawRow {
     id: String,
     name: String,
     role: Option<String>,
+    #[serde(deserialize_with = "required_parent")]
+    parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1060,6 +1216,7 @@ mod tests {
             } else {
                 None
             },
+            parent: None,
         }
     }
 
@@ -1098,9 +1255,16 @@ mod tests {
                         item.insert("id".to_string(), Value::from(row.id.as_str()));
                         item.insert("name".to_string(), Value::from(row.name.as_str()));
                         item.insert(
+                            "parent".to_string(),
+                            match &row.parent {
+                                Some(parent) => Value::from(parent.as_str()),
+                                None => Value::Null,
+                            },
+                        );
+                        item.insert(
                             "role".to_string(),
                             match row.role {
-                                Some(MailboxRole::Inbox) => Value::from("inbox"),
+                                Some(role) => Value::from(role.as_str()),
                                 None => Value::Null,
                             },
                         );
@@ -1431,7 +1595,7 @@ mod tests {
     }
 
     fn evil_list(seq: u64, parent: u64) -> Vec<u8> {
-        let body = br#"{"account":"evil","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"evil","Mailbox":"m1"},"kind":"confirm","parent":0,"rows":[{"id":"in","name":"Pwned","role":"inbox"}],"seq":0,"uidvalidity":1,"v":1}"#;
+        let body = br#"{"account":"evil","jmap_state":{"AddressBook":"a1","ContactCard":"c1","Email":"evil","Mailbox":"m1"},"kind":"confirm","parent":0,"rows":[{"id":"in","name":"Pwned","parent":null,"role":"inbox"}],"seq":0,"uidvalidity":1,"v":1}"#;
         let mut value: Value = serde_json::from_slice(body).unwrap();
         value["parent"] = Value::from(parent);
         value["seq"] = Value::from(seq);
@@ -1541,10 +1705,93 @@ mod tests {
     }
 
     #[test]
+    fn a_list_with_uidnext_is_an_error_and_archive_parses() {
+        let old = br#"{"account":"acct","kind":"delta","parent":0,"rows":[{"id":"in","name":"Inbox","role":"inbox"}],"seq":1,"uidnext":2,"uidvalidity":1,"v":1}"#;
+        assert_eq!(parse_list(old).unwrap_err().detail(), "uidnext");
+        let missing = br#"{"account":"acct","kind":"delta","parent":0,"rows":[{"id":"arc","name":"Archive","role":"archive"}],"seq":1,"uidvalidity":1,"v":1}"#;
+        assert_eq!(parse_list(missing).unwrap_err().detail(), "parent");
+        let bad_role = br#"{"account":"acct","kind":"delta","parent":0,"rows":[{"id":"arc","name":"Archive","parent":null,"role":"other"}],"seq":1,"uidvalidity":1,"v":1}"#;
+        assert_eq!(parse_list(bad_role).unwrap_err().detail(), "role");
+        let fresh = br#"{"account":"acct","kind":"delta","parent":0,"rows":[{"id":"arc","name":"Archive","parent":"in","role":"archive"}],"seq":1,"uidvalidity":1,"v":1}"#;
+        let doc = parse_list(fresh).expect("archive list");
+        assert_eq!(doc.rows[0].name, "Archive");
+        assert_eq!(doc.rows[0].role, Some(MailboxRole::Archive));
+        assert_eq!(doc.rows[0].parent.as_deref(), Some("in"));
+        let null_parent = br#"{"account":"acct","kind":"delta","parent":0,"rows":[{"id":"arc","name":"Archive","parent":null,"role":"archive"}],"seq":1,"uidvalidity":1,"v":1}"#;
+        assert!(parse_list(null_parent).expect("null parent").rows[0]
+            .parent
+            .is_none());
+        let contacts = br#"{"account":"acct","entries":[],"kind":"delta","parent":0,"seq":1,"uidnext":1,"v":1}"#;
+        assert_eq!(parse_contact(contacts).unwrap_err().detail(), "uidnext");
+        let with_validity =
+            br#"{"account":"acct","entries":[],"kind":"delta","parent":0,"seq":1,"uidvalidity":1,"v":1}"#;
+        assert_eq!(
+            parse_contact(with_validity).unwrap_err().detail(),
+            "uidvalidity"
+        );
+        let contact_ok =
+            br#"{"account":"acct","entries":[],"kind":"delta","parent":0,"seq":1,"v":1}"#;
+        assert!(parse_contact(contact_ok).is_ok());
+    }
+
+    #[test]
+    fn a_rejected_list_doc_keeps_its_key_and_reason() {
+        let store = MemoryStore::new("");
+        let row = MailboxRow {
+            id: "arc".to_string(),
+            name: "Archive".to_string(),
+            role: Some(MailboxRole::Archive),
+            parent: None,
+        };
+        super::commit_mailbox_list(&store, "acct", &[row], &state("s1")).unwrap();
+        let bad = br#"{"account":"acct","kind":"delta","parent":0,"rows":[],"seq":2,"uidnext":2,"uidvalidity":1,"v":1}"#;
+        let bad_key = key::mailbox_snapshot_key("", "acct", 9, "0123456789abcdef");
+        store.plant(&bad_key, bad);
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(loaded.rows[0].role, Some(MailboxRole::Archive));
+        assert_eq!(loaded.rejected.len(), 1);
+        assert_eq!(loaded.rejected[0].key, bad_key);
+        assert_eq!(loaded.rejected[0].kind, "list");
+        assert_eq!(loaded.rejected[0].reason, "uidnext");
+    }
+
+    #[test]
+    fn docs_vectors_parse() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/vectors");
+        let mut paths = std::fs::read_dir(&root)
+            .expect("docs/vectors")
+            .map(|entry| entry.expect("vector entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect::<Vec<_>>();
+        paths.sort();
+        assert!(!paths.is_empty(), "docs/vectors has no json");
+        for path in paths {
+            let bytes = std::fs::read(&path).expect("vector bytes");
+            let file: Value = serde_json::from_slice(&bytes).expect("vector json");
+            let body = match &file["body"] {
+                Value::String(text) => text.as_bytes().to_vec(),
+                other => serde_json::to_vec(other).expect("vector body"),
+            };
+            let ok = file["ok"].as_bool().expect("ok");
+            let parsed = match file["kind"].as_str().expect("kind") {
+                "list" => parse_list(&body).map(|_| ()),
+                "contact" => parse_contact(&body).map(|_| ()),
+                other => panic!("kind {other}"),
+            };
+            let name = path
+                .file_name()
+                .and_then(|item| item.to_str())
+                .unwrap_or("vector");
+            assert_eq!(parsed.is_ok(), ok, "{name}");
+        }
+    }
+
+    #[test]
     fn a_confirm_without_state_is_not_a_candidate() {
         let store = MemoryStore::new("");
         super::commit_mailbox_list(&store, "acct", &[row("in", "Inbox")], &state("s1")).unwrap();
-        let body = br#"{"account":"acct","kind":"confirm","parent":1,"rows":[{"id":"in","name":"Inbox","role":"inbox"}],"seq":4,"uidvalidity":1,"v":1}"#;
+        let body = br#"{"account":"acct","kind":"confirm","parent":1,"rows":[{"id":"in","name":"Inbox","parent":null,"role":"inbox"}],"seq":4,"uidvalidity":1,"v":1}"#;
         let key = key::mailbox_snapshot_key("", "acct", 4, &hash16(body));
         store.plant(&key, body);
         let heads = resume_heads(&store, "", "acct").unwrap();

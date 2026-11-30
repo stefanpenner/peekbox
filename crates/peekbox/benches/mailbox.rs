@@ -67,6 +67,7 @@ fn inbox_row() -> MailboxRow {
         id: String::from("inbox"),
         name: String::from("Inbox"),
         role: Some(MailboxRole::Inbox),
+        parent: None,
     }
 }
 

@@ -394,6 +394,7 @@ fn seed_store() -> MemoryStore {
                 id: "inbox".to_string(),
                 name: "Inbox".to_string(),
                 role: Some(MailboxRole::Inbox),
+                parent: None,
             }],
             &state,
         )

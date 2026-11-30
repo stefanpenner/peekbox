@@ -1,0 +1,18 @@
+{
+  "kind": "contact",
+  "ok": true,
+  "body": {
+    "v": 1,
+    "seq": 1,
+    "parent": 0,
+    "kind": "delta",
+    "account": "acct",
+    "entries": [
+      {
+        "id": "c",
+        "vcf": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        "json": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+      }
+    ]
+  }
+}

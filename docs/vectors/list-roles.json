@@ -1,0 +1,21 @@
+{
+  "kind": "list",
+  "ok": true,
+  "body": {
+    "v": 1,
+    "seq": 1,
+    "parent": 0,
+    "kind": "delta",
+    "account": "acct",
+    "uidvalidity": 1,
+    "rows": [
+      {"id": "arc", "name": "Archive", "role": "archive", "parent": null},
+      {"id": "drafts", "name": "Drafts", "role": "drafts", "parent": "in"},
+      {"id": "in", "name": "Inbox", "role": "inbox", "parent": null},
+      {"id": "junk", "name": "Junk", "role": "junk", "parent": "in"},
+      {"id": "sent", "name": "Sent", "role": "sent", "parent": null},
+      {"id": "trash", "name": "Trash", "role": "trash", "parent": "in"},
+      {"id": "zed", "name": "Other", "role": null, "parent": "in"}
+    ]
+  }
+}

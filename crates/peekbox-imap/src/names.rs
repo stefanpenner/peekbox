@@ -193,6 +193,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             role: None,
+            parent: None,
         }
     }
 
@@ -201,6 +202,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             role: Some(MailboxRole::Inbox),
+            parent: None,
         }
     }
 

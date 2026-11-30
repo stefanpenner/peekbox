@@ -152,6 +152,16 @@ impl<S: ReadStore> Metered<S> {
         self.metrics.set_manifest_last_prune(account, mailbox, unix);
     }
 
+    /// Count and log each listed document that failed to parse.
+    /// The warning has the key. It does not have the body.
+    fn note_rejected(&self, list: &MailboxList) {
+        for doc in &list.rejected {
+            self.metrics.inc_rejected_doc(&doc.kind, &doc.reason);
+            let key = doc.key.as_str();
+            tracing::warn!(%key, "rejected doc");
+        }
+    }
+
     /// Add only the increase. A smaller total adds nothing.
     fn note_pruned(&self, account: &str, mailbox: &str, total: u64) {
         let id = (account.to_owned(), mailbox.to_owned());
@@ -199,7 +209,9 @@ impl<S: ReadStore> ReadStore for Metered<S> {
     }
 
     fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, peekbox_store::Error> {
-        self.call("GET", || self.inner.load_mailbox_list(account))
+        let list = self.call("GET", || self.inner.load_mailbox_list(account))?;
+        self.note_rejected(&list);
+        Ok(list)
     }
 }
 
@@ -372,6 +384,61 @@ mod tests {
             "{age} before {before}"
         );
         assert!(age <= after.saturating_sub(written), "{age} after {after}");
+    }
+
+    #[test]
+    fn a_rejected_list_doc_adds_one_and_logs_the_key() {
+        let store = MemoryStore::new("");
+        let row = peekbox_store::MailboxRow {
+            id: "arc".to_string(),
+            name: "Archive".to_string(),
+            role: Some(peekbox_store::MailboxRole::Archive),
+            parent: None,
+        };
+        let _ack = store
+            .commit_mailbox_list("ada", &[row], &state("s1"))
+            .expect("list");
+        let bad = br#"{"secret":"SECRET-BODY","uidnext":1}"#;
+        let bad_key = key::mailbox_snapshot_key("", "ada", 9, "0123456789abcdef");
+        store.plant(&bad_key, bad);
+        let (metered, metrics) = wrap(store);
+        let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let capture = Arc::clone(&buf);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .without_time()
+            .with_writer(move || LogBuf(Arc::clone(&capture)))
+            .finish();
+        let loaded = tracing::subscriber::with_default(subscriber, || {
+            metered.load_mailbox_list("ada").expect("list")
+        });
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(
+            loaded.rows[0].role,
+            Some(peekbox_store::MailboxRole::Archive)
+        );
+        assert_eq!(
+            series_value(&metrics.render(), "peekbox_store_rejected_docs_total"),
+            1
+        );
+        let text = String::from_utf8(buf.lock().expect("log").clone()).expect("utf8");
+        assert!(text.contains(&bad_key), "{text}");
+        assert!(text.contains("rejected doc"), "{text}");
+        assert!(!text.contains("SECRET-BODY"), "{text}");
+    }
+
+    struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log").extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     struct NoTime;

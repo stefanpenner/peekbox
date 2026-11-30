@@ -411,6 +411,7 @@ mod tests {
                     id: "inbox".to_string(),
                     name: "Inbox".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 }],
                 &list_state,
             )

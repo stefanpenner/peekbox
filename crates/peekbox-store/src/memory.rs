@@ -749,6 +749,7 @@ mod tests {
                     id: "in".to_string(),
                     name: "Inbox".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 }],
                 &state("s1"),
             )
@@ -853,6 +854,7 @@ mod tests {
                     id: "in".to_string(),
                     name: "Inbox".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 }],
                 &state("s1"),
             )
@@ -1140,6 +1142,7 @@ mod tests {
             id: "in".to_string(),
             name: "Inbox".to_string(),
             role: Some(MailboxRole::Inbox),
+            parent: None,
         }];
         let _ = store
             .commit_mailbox_list("acct", &rows, &state("s1"))
@@ -1153,6 +1156,7 @@ mod tests {
                 id: "sent".to_string(),
                 name: "Sent".to_string(),
                 role: None,
+                parent: None,
             },
         ];
         let _ = store
@@ -1163,6 +1167,7 @@ mod tests {
             id: "x".to_string(),
             name: "a/b".to_string(),
             role: None,
+            parent: None,
         }];
         assert!(store
             .commit_mailbox_list("acct", &bad, &state("s3"))

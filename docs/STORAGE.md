@@ -2,6 +2,8 @@
 
 Version: 1. Date: 2026-11-27. Owner: peekbox.
 
+Change 2026-11-29: a list row has `parent`, a list has no `uidnext`, and a contact has no `uidnext` and no `uidvalidity`.
+
 This file is the Garage layout for mail. The pull tool `jhoard` writes it. The peekbox server reads it. The same rules are in `~/src/jhoard/.lead/GARAGE-CONTRACT.md`.
 
 Addendum 1 says Garage has no conditional writes. This file follows that fact. Source: `https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/`.
@@ -123,9 +125,15 @@ Entry rules for a child that extends its parent are in `docs/PURE.md`.
 
 ## Mailbox list and contacts
 
-The mailbox list uses the same sequence, parent, confirm, and pointer-hint rules. A list row is `{"id","name","role"}`. `role` is `inbox` or null. At most one inbox. A name has no `/`, no ASCII control byte, no `*`, and no `%`. Rows are sorted by `id`. A child list contains every parent id.
+The mailbox list uses the same sequence, parent, confirm, and pointer-hint rules.
 
-Contacts use the same rules. Each entry is `{"id","vcf","json"}` with blob hashes. The IMAP server does not read the contacts tree.
+A list object has the keys `v`, `seq`, `parent`, `kind`, `account`, `uidvalidity`, `rows`, and optional `jmap_state`. It has no `uidnext`. A list that contains `uidnext` is an error. An unknown key is an error.
+
+A list row has the keys `id`, `name`, `role`, and `parent`. `parent` is a mailbox id or null. A row with no `parent` key is an error. `role` is `inbox`, `archive`, `drafts`, `sent`, `junk`, `trash`, or null. Any other role is an error. At most one inbox. A name has no `/`, no ASCII control byte, no `*`, and no `%`. Rows are sorted by `id`. A child list contains every parent id.
+
+A contact object has the keys `v`, `seq`, `parent`, `kind`, `account`, `entries`, and optional `jmap_state`. It has no `uidnext` and no `uidvalidity`. Either key is an error. An unknown key is an error. Each entry is `{"id","vcf","json"}` with blob hashes. The IMAP server does not read the contacts tree.
+
+When the server loads a mailbox list, a document that fails to parse adds one to `peekbox_store_rejected_docs_total`. The labels are `kind` and `reason`. `kind` is `list`. The server logs one warning. The warning has the key. The warning does not have the body.
 
 ## Commit
 

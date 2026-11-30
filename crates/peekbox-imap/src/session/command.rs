@@ -736,10 +736,12 @@ mod tests {
             Ok(MailboxList {
                 seq: 1,
                 fork: false,
+                rejected: Vec::new(),
                 rows: vec![MailboxRow {
                     id: "inbox".to_string(),
                     name: "Inbox".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 }],
             })
         }
@@ -804,6 +806,7 @@ mod tests {
                     id: "inbox".to_string(),
                     name: "Inbox".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 }],
                 &list_state,
             )
@@ -1025,6 +1028,7 @@ mod tests {
             id: "inbox".to_string(),
             name: "Inbox".to_string(),
             role: Some(MailboxRole::Inbox),
+            parent: None,
         }
     }
 
@@ -1033,6 +1037,7 @@ mod tests {
             id: "sent".to_string(),
             name: "Sent".to_string(),
             role: None,
+            parent: None,
         }
     }
 
@@ -1120,11 +1125,13 @@ mod tests {
                     id: "a".to_string(),
                     name: "INBOX".to_string(),
                     role: None,
+                    parent: None,
                 },
                 MailboxRow {
                     id: "z".to_string(),
                     name: "Real".to_string(),
                     role: Some(MailboxRole::Inbox),
+                    parent: None,
                 },
             ],
         );
@@ -1174,6 +1181,7 @@ mod tests {
                 id: "box".to_string(),
                 name: "Inbox".to_string(),
                 role: None,
+                parent: None,
             }],
         );
         commit_mail(&store, "box", "s1", b"Subject: Z\r\n\r\nNAMED-MAIL\r\n");
@@ -1204,11 +1212,13 @@ mod tests {
                     id: "a".to_string(),
                     name: "Inbox".to_string(),
                     role: None,
+                    parent: None,
                 },
                 MailboxRow {
                     id: "b".to_string(),
                     name: "INBOX".to_string(),
                     role: None,
+                    parent: None,
                 },
             ],
         );

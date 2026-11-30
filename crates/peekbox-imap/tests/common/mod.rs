@@ -27,6 +27,7 @@ pub fn inbox_row() -> MailboxRow {
         id: "inbox".to_string(),
         name: "Inbox".to_string(),
         role: Some(MailboxRole::Inbox),
+        parent: None,
     }
 }
 

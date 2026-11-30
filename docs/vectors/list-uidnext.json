@@ -1,0 +1,16 @@
+{
+  "kind": "list",
+  "ok": false,
+  "body": {
+    "v": 1,
+    "seq": 1,
+    "parent": 0,
+    "kind": "delta",
+    "account": "acct",
+    "uidvalidity": 1,
+    "uidnext": 2,
+    "rows": [
+      {"id": "in", "name": "Inbox", "role": "inbox", "parent": null}
+    ]
+  }
+}

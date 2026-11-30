@@ -39,6 +39,7 @@ pub struct Metrics {
     manifest_count: Family<MailboxLabels, Gauge>,
     manifest_last_prune: Family<MailboxLabels, Gauge>,
     manifest_pruned: Family<MailboxLabels, Counter>,
+    rejected_docs: Family<RejectedLabels, Counter>,
 }
 
 impl Metrics {
@@ -136,6 +137,13 @@ impl Metrics {
             manifest_pruned.clone(),
         );
 
+        let rejected_docs = Family::default();
+        registry.register(
+            "peekbox_store_rejected_docs",
+            "Listed documents that failed to parse",
+            rejected_docs.clone(),
+        );
+
         Self {
             registry,
             connections,
@@ -151,6 +159,7 @@ impl Metrics {
             manifest_count,
             manifest_last_prune,
             manifest_pruned,
+            rejected_docs,
         }
     }
 
@@ -248,6 +257,17 @@ impl Metrics {
         self.manifest_last_prune
             .get_or_create(&mailbox_labels(account, mailbox))
             .set(unix_seconds);
+    }
+
+    /// Add one rejected listed document.
+    /// `kind` is `list`. `reason` is a short label, not the body.
+    pub fn inc_rejected_doc(&self, kind: &str, reason: &str) {
+        self.rejected_docs
+            .get_or_create(&RejectedLabels {
+                kind: kind.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .inc();
     }
 
     /// Add `count` to the pruned manifest total.
@@ -352,6 +372,12 @@ struct MailboxLabels {
     mailbox: String,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq, EncodeLabelSet)]
+struct RejectedLabels {
+    kind: String,
+    reason: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ErrorKind, Metrics};
@@ -370,6 +396,7 @@ mod tests {
         "peekbox_manifest_count",
         "peekbox_manifest_last_prune_timestamp_seconds",
         "peekbox_manifest_pruned_total",
+        "peekbox_store_rejected_docs_total",
     ];
 
     const HISTOGRAMS: &[&str] = &[
@@ -414,6 +441,7 @@ mod tests {
         metrics.set_manifest_count("ada", "INBOX", 4);
         metrics.set_manifest_last_prune("ada", "INBOX", 1_700_000_000);
         metrics.inc_manifest_pruned("ada", "INBOX", 2);
+        metrics.inc_rejected_doc("list", "uidnext");
 
         let text = metrics.render();
         for name in NAMES {
@@ -447,6 +475,8 @@ mod tests {
         assert!(
             text.contains("peekbox_manifest_pruned_total{account=\"ada\",mailbox=\"INBOX\"} 2\n")
         );
+        assert!(text
+            .contains("peekbox_store_rejected_docs_total{kind=\"list\",reason=\"uidnext\"} 1\n"));
         assert!(text
             .contains("peekbox_command_duration_seconds_bucket{command=\"SELECT\",account=\"\""));
         assert!(text.contains("peekbox_garage_request_duration_seconds_sum{op=\"GET\"}"));
