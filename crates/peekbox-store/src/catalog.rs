@@ -74,7 +74,7 @@ pub struct MailboxRow {
 pub struct RejectedDoc {
     /// Object key.
     pub key: String,
-    /// `list` for a mailbox list.
+    /// `list` or `contact`.
     pub kind: String,
     /// Short reason. This is not the object body.
     pub reason: String,
@@ -214,10 +214,34 @@ pub fn commit_mailbox_list(
 pub fn load_mailbox_list(bucket: &impl Bucket, account: &str) -> Result<MailboxList, Error> {
     let prefix = bucket.prefix().to_string();
     let listed = bucket.list_meta(&key::mailbox_list_prefix(&prefix, account))?;
-    let (docs, rejected) = load_lists(bucket, account, &listed)?;
+    let (docs, mut rejected) = load_lists(bucket, account, &listed)?;
+    let contacts = bucket.list_meta(&key::contact_snapshot_prefix(&prefix, account))?;
+    rejected.extend(rejected_docs(bucket, &contacts, "contact", parse_contact)?);
     let mut list = project_lists(&docs);
     list.rejected = rejected;
     Ok(list)
+}
+
+fn rejected_docs<T>(
+    bucket: &impl Bucket,
+    listed: &[Meta],
+    kind: &str,
+    parse: fn(&[u8]) -> Result<T, Error>,
+) -> Result<Vec<RejectedDoc>, Error> {
+    let mut rejected = Vec::new();
+    for meta in listed {
+        let Some(body) = bucket.get(&meta.key)? else {
+            continue;
+        };
+        if let Err(err) = parse(&body) {
+            rejected.push(RejectedDoc {
+                key: meta.key.clone(),
+                kind: kind.to_string(),
+                reason: err.detail().to_string(),
+            });
+        }
+    }
+    Ok(rejected)
 }
 
 /// Commit contacts.
@@ -464,7 +488,7 @@ fn merge_rows(prev: &[MailboxRow], incoming: &[MailboxRow]) -> Result<Vec<Mailbo
     }
     if let Some(inbox_id) = inbox {
         for (id, row) in &mut map {
-            if *id != inbox_id {
+            if *id != inbox_id && row.role == Some(MailboxRole::Inbox) {
                 row.role = None;
             }
         }
@@ -1687,6 +1711,96 @@ mod tests {
             Resume::State(tokens) => assert_eq!(tokens.email(), "s1"),
             other => panic!("expected state, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_inbox_commit_keeps_an_archive_role() {
+        let archive = MailboxRow {
+            id: "arc".to_string(),
+            name: "Archive".to_string(),
+            role: Some(MailboxRole::Archive),
+            parent: None,
+        };
+        let sent = MailboxRow {
+            id: "sent".to_string(),
+            name: "Sent".to_string(),
+            role: Some(MailboxRole::Sent),
+            parent: None,
+        };
+        let inbox = MailboxRow {
+            id: "in".to_string(),
+            name: "Inbox".to_string(),
+            role: Some(MailboxRole::Inbox),
+            parent: None,
+        };
+        let old_inbox = MailboxRow {
+            id: "old".to_string(),
+            name: "Old".to_string(),
+            role: Some(MailboxRole::Inbox),
+            parent: None,
+        };
+        let store = MemoryStore::new("");
+        super::commit_mailbox_list(
+            &store,
+            "acct",
+            &[archive.clone(), sent.clone()],
+            &state("s1"),
+        )
+        .unwrap();
+        let next = [inbox.clone()];
+        super::commit_mailbox_list(&store, "acct", &next, &state("s2")).unwrap();
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(role_of(&loaded, "arc"), Some(MailboxRole::Archive));
+        assert_eq!(role_of(&loaded, "sent"), Some(MailboxRole::Sent));
+        assert_eq!(role_of(&loaded, "in"), Some(MailboxRole::Inbox));
+
+        let both = MemoryStore::new("");
+        super::commit_mailbox_list(
+            &both,
+            "acct",
+            &[archive.clone(), sent.clone(), inbox.clone()],
+            &state("s1"),
+        )
+        .unwrap();
+        let loaded = load_mailbox_list(&both, "acct").unwrap();
+        assert_eq!(role_of(&loaded, "arc"), Some(MailboxRole::Archive));
+        assert_eq!(role_of(&loaded, "sent"), Some(MailboxRole::Sent));
+        assert_eq!(role_of(&loaded, "in"), Some(MailboxRole::Inbox));
+
+        let moved = MemoryStore::new("");
+        super::commit_mailbox_list(&moved, "acct", &[old_inbox, archive], &state("s1")).unwrap();
+        super::commit_mailbox_list(&moved, "acct", &[inbox, sent], &state("s2")).unwrap();
+        let loaded = load_mailbox_list(&moved, "acct").unwrap();
+        assert_eq!(role_of(&loaded, "arc"), Some(MailboxRole::Archive));
+        assert_eq!(role_of(&loaded, "sent"), Some(MailboxRole::Sent));
+        assert_eq!(role_of(&loaded, "in"), Some(MailboxRole::Inbox));
+        assert_eq!(role_of(&loaded, "old"), None);
+        assert_eq!(
+            loaded
+                .rows
+                .iter()
+                .filter(|row| row.role == Some(MailboxRole::Inbox))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_rejected_contact_keeps_kind_contact() {
+        let store = MemoryStore::new("");
+        let bad = br#"{"secret":"SECRET-BODY","uidnext":1}"#;
+        let bad_key = key::contact_snapshot_key("", "acct", 1, "0123456789abcdef");
+        store.plant(&bad_key, bad);
+        let loaded = load_mailbox_list(&store, "acct").unwrap();
+        assert_eq!(loaded.rejected.len(), 1);
+        assert_eq!(loaded.rejected[0].key, bad_key);
+        assert_eq!(loaded.rejected[0].kind, "contact");
+        assert_eq!(loaded.rejected[0].reason, "uidnext");
+        assert!(!loaded.rejected[0].reason.contains("SECRET-BODY"));
+    }
+
+    fn role_of(list: &super::MailboxList, id: &str) -> Option<MailboxRole> {
+        list.rows.iter().find(|row| row.id == id).unwrap().role
     }
 
     #[test]

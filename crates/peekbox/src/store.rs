@@ -428,6 +428,37 @@ mod tests {
         assert!(!text.contains("SECRET-BODY"), "{text}");
     }
 
+    #[test]
+    fn a_rejected_contact_adds_one_and_logs_the_key() {
+        let store = MemoryStore::new("");
+        let bad = br#"{"secret":"SECRET-BODY","uidvalidity":1}"#;
+        let bad_key = key::contact_snapshot_key("", "ada", 1, "0123456789abcdef");
+        store.plant(&bad_key, bad);
+        let (metered, metrics) = wrap(store);
+        let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let capture = Arc::clone(&buf);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .without_time()
+            .with_writer(move || LogBuf(Arc::clone(&capture)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let _loaded = metered.load_mailbox_list("ada").expect("list");
+        });
+        let text = metrics.render();
+        assert!(
+            text.contains(
+                "peekbox_store_rejected_docs_total{kind=\"contact\",reason=\"uidvalidity\"} 1\n"
+            ),
+            "{text}"
+        );
+        let log = String::from_utf8(buf.lock().expect("log").clone()).expect("utf8");
+        assert!(log.contains(&bad_key), "{log}");
+        assert!(log.contains("rejected doc"), "{log}");
+        assert!(!log.contains("SECRET-BODY"), "{log}");
+    }
+
     struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for LogBuf {
