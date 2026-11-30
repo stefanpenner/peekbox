@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use imap_codec::imap_types::command::{Command, CommandBody};
-use imap_codec::imap_types::core::{Charset, IString, NString, QuotedChar, Tag};
+use imap_codec::imap_types::core::{Atom, Charset, IString, NString, QuotedChar, Tag};
 use imap_codec::imap_types::extensions::namespace::Namespace;
 use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName};
 use imap_codec::imap_types::flag::{Flag, FlagNameAttribute};
@@ -233,7 +233,7 @@ impl<S: ReadStore> Session<S> {
         let mut out = Vec::new();
         for item in &boxes {
             if list_hit(&pattern, item) {
-                out.extend(list_data(&item.wire, lsub));
+                out.extend(list_data(&item.wire, &item.attributes(), lsub));
             }
         }
         finish(tag, out, "list")
@@ -627,27 +627,40 @@ fn inbox_pattern(pattern: &str) -> Option<String> {
     Some("INBOX".to_string())
 }
 
-fn list_data(wire_name: &str, lsub: bool) -> Vec<u8> {
+fn list_data(wire_name: &str, attrs: &[&str], lsub: bool) -> Vec<u8> {
     let Ok(mailbox) = Mailbox::try_from(names::encode_wire(wire_name)) else {
         return Vec::new();
     };
     let Ok(delimiter) = QuotedChar::try_from('/') else {
         return Vec::new();
     };
+    let items = list_items(attrs);
     let data = if lsub {
         Data::Lsub {
-            items: Vec::new(),
+            items,
             delimiter: Some(delimiter),
             mailbox,
         }
     } else {
         Data::List {
-            items: Vec::new(),
+            items,
             delimiter: Some(delimiter),
             mailbox,
         }
     };
     wire::data_line(data)
+}
+
+fn list_items(attrs: &[&str]) -> Vec<FlagNameAttribute<'static>> {
+    let mut items = Vec::with_capacity(attrs.len());
+    for attr in attrs {
+        let name = attr.strip_prefix('\\').unwrap_or(attr);
+        let Ok(atom) = Atom::try_from(name.to_owned()) else {
+            continue;
+        };
+        items.push(FlagNameAttribute::from(atom));
+    }
+    items
 }
 
 /// Build the ID reply. Login does not change these bytes.
@@ -1220,7 +1233,7 @@ mod tests {
             .count();
         assert_eq!(inbox_rows, 1, "{list}");
         assert!(
-            list.contains("* LIST () \"/\" a"),
+            list.contains("* LIST (\\HasNoChildren) \"/\" a"),
             "the named mailbox keeps a selectable name: {list}"
         );
         let named = push(&mut imap, "A6 SELECT a\r\n");
@@ -1289,13 +1302,86 @@ mod tests {
             .filter(|line| line.starts_with("* LIST") && line.contains("INBOX"))
             .count();
         assert_eq!(inbox_rows, 0, "{list}");
-        assert!(list.contains("* LIST () \"/\" a"), "{list}");
-        assert!(list.contains("* LIST () \"/\" b"), "{list}");
+        assert!(list.contains("* LIST (\\HasNoChildren) \"/\" a"), "{list}");
+        assert!(list.contains("* LIST (\\HasNoChildren) \"/\" b"), "{list}");
         let selected = push(&mut imap, "A2 SELECT INBOX\r\n");
         assert!(selected.contains("no mailbox"), "{selected}");
         let named = push(&mut imap, "A3 SELECT a\r\n");
         assert!(named.contains("[READ-ONLY]"), "{named}");
         assert!(!named.contains("no mailbox"), "{named}");
+    }
+
+    #[test]
+    fn list_shows_has_children_and_the_archive_role() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                MailboxRow {
+                    id: "arc".to_string(),
+                    name: "Archive".to_string(),
+                    role: Some(MailboxRole::Archive),
+                    parent: None,
+                },
+                MailboxRow {
+                    id: "y".to_string(),
+                    name: "2025".to_string(),
+                    role: None,
+                    parent: Some("arc".to_string()),
+                },
+                MailboxRow {
+                    id: "s".to_string(),
+                    name: "Sent".to_string(),
+                    role: Some(MailboxRole::Sent),
+                    parent: None,
+                },
+                MailboxRow {
+                    id: "j".to_string(),
+                    name: "Junk".to_string(),
+                    role: Some(MailboxRole::Junk),
+                    parent: None,
+                },
+                MailboxRow {
+                    id: "t".to_string(),
+                    name: "Trash".to_string(),
+                    role: Some(MailboxRole::Trash),
+                    parent: None,
+                },
+            ],
+        );
+        let mut imap = Session::authenticated(store, accounts());
+        let list = push(&mut imap, "A1 LIST \"\" \"*\"\r\n");
+        assert!(
+            list.contains("* LIST (\\HasChildren \\Archive) \"/\" Archive"),
+            "{list}"
+        );
+        assert!(
+            list.contains("* LIST (\\HasNoChildren) \"/\" Archive/2025"),
+            "{list}"
+        );
+        assert!(
+            list.contains("* LIST (\\HasNoChildren \\Sent) \"/\" Sent"),
+            "{list}"
+        );
+        assert!(
+            list.contains("* LIST (\\HasNoChildren \\Junk) \"/\" Junk"),
+            "{list}"
+        );
+        assert!(
+            list.contains("* LIST (\\HasNoChildren \\Trash) \"/\" Trash"),
+            "{list}"
+        );
+        let one = push(&mut imap, "A2 LIST \"\" \"%\"\r\n");
+        assert!(one.contains("\\HasChildren"), "{one}");
+        assert!(one.contains("\\Archive"), "{one}");
+        assert!(!one.contains("Archive/2025"), "{one}");
+        let lsub = push(&mut imap, "A3 LSUB \"\" \"Archive\"\r\n");
+        assert!(
+            lsub.contains("* LSUB (\\HasChildren \\Archive) \"/\" Archive"),
+            "{lsub}"
+        );
     }
 
     #[test]
