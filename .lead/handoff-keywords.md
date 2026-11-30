@@ -4,7 +4,7 @@ Branch: keywords-e2e
 Base: a8ad6ecd50c3ed6ffd25f2c71ae40aed0c5f4b45
 Code tip: 32c8dd3c000d6abf5bb8e936b457788e32eb1e1d
 Map tip: 523a9bdfe7d10562494d9ab0550e3a834a7b4b86
-Branch tip: f902bda34f862e504736c0cd66a1f6333f4d84f8
+Branch tip: ef6b2c0963852a192a64e118167168296a45888b
 This note is the next commit. It does not change the code.
 
 `$seen` becomes `\Seen`. `$flagged` becomes `\Flagged`. `$answered` becomes `\Answered`. `$draft` becomes `\Draft`.
@@ -79,4 +79,4 @@ A system flag still uses the old rule. `\Recent` stays rejected.
 
 Leak: crates/peekbox-store/src/manifest.rs:313 — isolate — `is_keyword_atom` copies the map atom rule. `keywords.rs` still has that rule. This change does not edit `keywords.rs`.
 
-`docs/STORAGE.md` still shows the old 31-byte flag pattern. This change does not edit that file.
+`docs/STORAGE.md` now gives a keyword as 1 to 64 IMAP atom bytes. The system-flag half is unchanged. `\Recent` stays an error in that file.
