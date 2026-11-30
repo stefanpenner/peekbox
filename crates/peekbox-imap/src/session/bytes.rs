@@ -127,7 +127,8 @@ impl<S: ReadStore> Session<S> {
         match wait {
             MailWait::Need { header_end } => self.wait_mailbox(buffer, *header_end),
             MailWait::Decode => self.decode_mailbox(buffer),
-            MailWait::Reject { header_end, length } => {
+            MailWait::RejectSync { header_end } => self.reject_sync(&buffer, *header_end),
+            MailWait::RejectBody { header_end, length } => {
                 self.reject_mailbox(&buffer, *header_end, *length)
             }
         }
@@ -162,12 +163,21 @@ impl<S: ReadStore> Session<S> {
     fn fail_mailbox(&mut self, buffer: Vec<u8>) -> Step {
         self.mailbox_plus = None;
         let Some(end) = command_tail(&buffer) else {
-            return self.fail_line(buffer);
+            let tag = command_tag(&buffer);
+            return self.reject_out(tag, Vec::new(), 0, false);
         };
         let line_end = end.saturating_sub(2);
         let line = buffer[..line_end].to_vec();
         self.buffer = buffer[end..].to_vec();
         Step::Out(wire::reply_line(&line))
+    }
+
+    /// A rejected sync literal is not read. Bytes after the header are the next command.
+    fn reject_sync(&mut self, buffer: &[u8], header_end: usize) -> Step {
+        self.mailbox_plus = None;
+        let tag = command_tag(buffer);
+        let rest = buffer[header_end.min(buffer.len())..].to_vec();
+        self.reject_out(tag, rest, 0, false)
     }
 
     fn reject_mailbox(&mut self, buffer: &[u8], header_end: usize, length: usize) -> Step {
@@ -311,8 +321,10 @@ enum MailWait {
     Need { header_end: usize },
     /// The mailbox bytes are in the buffer. The command codec reads them.
     Decode,
-    /// This literal is not a mailbox name the server reads.
-    Reject { header_end: usize, length: usize },
+    /// A sync literal the server does not read. The tail is the next command.
+    RejectSync { header_end: usize },
+    /// A non-sync literal after an accepted mailbox literal. Skip its body.
+    RejectBody { header_end: usize, length: usize },
 }
 
 fn mailbox_literal(buffer: &[u8]) -> Option<MailWait> {
@@ -328,14 +340,22 @@ fn mailbox_literal(buffer: &[u8]) -> Option<MailWait> {
             let Some(header) = header_at(buffer, index) else {
                 return seen.then_some(MailWait::Decode);
             };
-            if !header.sync || header.length > MAX_MAILBOX_LITERAL {
+            if !header.sync {
                 if !seen {
                     return None;
                 }
                 let length = usize::try_from(header.length).unwrap_or(usize::MAX);
-                return Some(MailWait::Reject {
+                return Some(MailWait::RejectBody {
                     header_end: header.end,
                     length,
+                });
+            }
+            if header.length > MAX_MAILBOX_LITERAL {
+                if !seen {
+                    return None;
+                }
+                return Some(MailWait::RejectSync {
+                    header_end: header.end,
                 });
             }
             let length = usize::try_from(header.length).unwrap_or(usize::MAX);

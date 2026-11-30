@@ -1437,6 +1437,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_sync_literal_after_an_accepted_one_keeps_the_next_command() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 LIST {1}\r\n"), "+ continue\r\n");
+        let bad = push(&mut imap, "X {1025}\r\n");
+        assert!(bad.contains("A1 BAD"), "{bad}");
+        assert!(bad.contains("literal"), "{bad}");
+        assert!(!bad.contains('+'), "{bad}");
+        let next = push(&mut imap, "A2 NOOP\r\n");
+        assert!(next.contains("A2 OK"), "{next}");
+    }
+
+    #[test]
+    fn a_failed_mailbox_command_does_not_run_the_literal_body() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        let reply = push(&mut imap, "A1 SELECT {14}\r\nA2 NOOP\r\nXXXX {3}\r\n");
+        assert!(!reply.contains("A2 OK"), "{reply}");
+        assert!(!reply.contains("noop"), "{reply}");
+    }
+
+    #[test]
     fn a_nul_in_a_mailbox_literal_is_not_a_command() {
         let mut imap = Session::authenticated(eacute_store(), accounts());
         assert_eq!(push(&mut imap, "A1 SELECT {3}\r\n"), "+ continue\r\n");
