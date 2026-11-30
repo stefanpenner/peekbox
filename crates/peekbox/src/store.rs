@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use peekbox_metrics::Metrics;
-use peekbox_store::{ListedManifest, MailboxList, ReadStore};
+use peekbox_store::{Cached, ListedManifest, MailboxList, ReadStore};
 use serde::Deserialize;
 
 /// `Arc` around a [`ReadStore`]. Each session clones the handle.
+/// The handle keeps the mailbox read cache.
 #[must_use]
 pub struct SharedStore<S> {
-    inner: Arc<S>,
+    inner: Arc<Cached<S>>,
 }
 
 impl<S> Clone for SharedStore<S> {
@@ -29,7 +30,7 @@ impl<S> SharedStore<S> {
     /// Share `store` with every socket.
     pub fn new(store: S) -> Self {
         Self {
-            inner: Arc::new(store),
+            inner: Arc::new(Cached::process(store)),
         }
     }
 }
@@ -232,7 +233,8 @@ fn unix_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     use peekbox_metrics::Metrics;
     use peekbox_store::key::{self, hash16};
@@ -507,5 +509,100 @@ mod tests {
         metered.list_manifests("ada", "inbox").expect("list");
         let text = metrics.render();
         assert!(!text.contains("peekbox_manifest_age_seconds{"), "{text}");
+    }
+
+    #[derive(Clone)]
+    struct Counting {
+        inner: MemoryStore,
+        lists: Arc<AtomicUsize>,
+        gets: Arc<Mutex<Vec<String>>>,
+        heads: Arc<AtomicUsize>,
+    }
+
+    impl Counting {
+        fn new(inner: MemoryStore) -> Self {
+            Self {
+                inner,
+                lists: Arc::new(AtomicUsize::new(0)),
+                gets: Arc::new(Mutex::new(Vec::new())),
+                heads: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn lists(&self) -> usize {
+            self.lists.load(Ordering::Relaxed)
+        }
+
+        fn heads(&self) -> usize {
+            self.heads.load(Ordering::Relaxed)
+        }
+
+        fn manifest_gets(&self) -> usize {
+            self.gets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|key| peekbox_store::key::parse_manifest_key(key).is_some())
+                .count()
+        }
+    }
+
+    impl ReadStore for Counting {
+        fn list_manifests(
+            &self,
+            account: &str,
+            mailbox: &str,
+        ) -> Result<Vec<String>, peekbox_store::Error> {
+            self.lists.fetch_add(1, Ordering::Relaxed);
+            self.inner.list_manifests(account, mailbox)
+        }
+
+        fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            self.gets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(key.to_string());
+            self.inner.load_manifest(key)
+        }
+
+        fn head_blob(&self, hash: &str) -> Result<Option<u64>, peekbox_store::Error> {
+            self.heads.fetch_add(1, Ordering::Relaxed);
+            self.inner.head_blob(hash)
+        }
+
+        fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            self.inner.get_blob(hash)
+        }
+
+        fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, peekbox_store::Error> {
+            self.inner.load_mailbox_list(account)
+        }
+    }
+
+    #[test]
+    fn a_shared_store_keeps_the_cache_across_reads() {
+        let counts = Counting::new(committed());
+        let shared = SharedStore::new(counts.clone());
+        let view = read_mailbox(&shared, "ada", "inbox", None).expect("read");
+        assert_eq!(view.entries.len(), 1);
+        let lists = counts.lists();
+        let gets = counts.manifest_gets();
+        let heads = counts.heads();
+        assert!(lists >= 1 && gets >= 1 && heads >= 1);
+
+        let again = shared.clone();
+        let second = read_mailbox(&again, "ada", "inbox", None).expect("again");
+        assert_eq!(second, view);
+        assert_eq!(counts.lists(), lists);
+        assert_eq!(counts.manifest_gets(), gets);
+        assert_eq!(counts.heads(), heads);
+
+        let metered = Metered::new(shared, Arc::new(Metrics::new()));
+        let third = read_mailbox(&metered, "ada", "inbox", None).expect("metered");
+        assert_eq!(third, view);
+        assert_eq!(third.entries[0].uid, view.entries[0].uid);
+        assert_eq!(counts.lists(), lists);
+        assert_eq!(counts.manifest_gets(), gets);
+        assert_eq!(counts.heads(), heads);
     }
 }

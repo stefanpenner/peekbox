@@ -5,6 +5,7 @@
 #![warn(missing_docs)]
 
 mod bucket;
+mod cache;
 mod read;
 
 pub mod catalog;
@@ -23,6 +24,7 @@ pub mod store;
 pub mod uid;
 pub mod view;
 
+pub use cache::Cached;
 pub use catalog::{ContactIn, MailboxList, MailboxRole, MailboxRow};
 pub use commit::{CommitAck, MailIn};
 pub use error::{Error, ErrorKind};
