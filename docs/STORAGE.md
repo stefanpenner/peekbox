@@ -118,7 +118,7 @@ Rules for a valid manifest:
 - `jmap_id` is unique in the manifest. It is 1 to 200 UTF-8 bytes and it has no NUL.
 - `internaldate` matches `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`.
 - `flags` is sorted by raw byte order. Each flag is unique.
-- A flag matches `^(\\[A-Za-z][A-Za-z0-9]{0,30}|[A-Za-z0-9$][A-Za-z0-9$_.-]{0,30})$`.
+- A flag matches `^(\\[A-Za-z][A-Za-z0-9]{0,30}|[!#$&'+-\[^-z|}-~]{1,64})$`.
 - `\Recent` is an error.
 
 Entry rules for a child that extends its parent are in `docs/PURE.md`.
