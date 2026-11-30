@@ -2,7 +2,9 @@
 
 Branch: fetch-nul-e2e
 Base: 871c045cb058578add38a55a84c97109f55dcf10
-Code tip: 9611943ec17bd2102a15abb1704e60f49b07b38a
+Code tip: 89e92e3697cc2772cd325f7e757c0c5a63bba057
+Doc commit: 3c225f1477ea967b6d4ddce41687bb82bc8a068f
+Range code: 9611943ec17bd2102a15abb1704e60f49b07b38a
 This note is the next commit. It does not change the code.
 
 A FETCH of several messages returns the good messages.
@@ -45,8 +47,15 @@ The literal length matches the stored size.
 `fetch.rs` writes each good message before it records a store failure.
 `command.rs` sends those lines, then `NO store`, when any message failed.
 `FetchFail::Bad` stays BAD command unknown.
-`docs/IMAP.md` still lists the old capability list.
-This change does not edit that file.
+
+A missing `BINARY` section stays NIL. The tag stays OK.
+A missing `BINARY.SIZE` section is also NIL.
+It does not return NO store.
+The codec size is a number, so `fetch.rs` writes that NIL on the wire.
+This change does not decode base64.
+
+`docs/IMAP.md` lists `BINARY` and `BINARY.PEEK` in the capability list.
+The same note lists `BINARY[section]` and `BINARY.PEEK[section]` as FETCH items.
 
 Tests:
 - `a_middle_nul_body_does_not_fail_the_range` in `crates/peekbox-imap/src/fetch.rs`
@@ -55,6 +64,7 @@ Tests:
 - `a_bad_internal_date_does_not_fail_the_other_messages` in `crates/peekbox-imap/src/fetch.rs`
 - `a_present_nul_is_masked_in_body_and_text_stays_a_store_error` in `crates/peekbox-imap/src/fetch.rs`
 - `a_body_nul_is_masked_and_text_nul_is_no_store` in `crates/peekbox-imap/src/session/command.rs`
+- `a_missing_binary_size_is_nil` in `crates/peekbox-imap/src/fetch.rs`
 
 Commands use rustc 1.98.1.
 RUSTC is `/Users/stef/.rustup/toolchains/1.98-aarch64-apple-darwin/bin/rustc`.
@@ -62,13 +72,15 @@ CARGO_TARGET_DIR is `/Users/stef/.cache/cargo-target`.
 The directory is `crates/peekbox-imap`.
 
 - `rustcheck --clippy .` passed. fmt, clippy, and the crate tests were ok.
-- `cargo clippy --offline --all-targets -- -D warnings -W clippy::pedantic` passed.
+- `cargo clippy --offline --all-targets -- -D warnings -W clippy::pedantic` passed for the range fix.
+- `rustcheck --clippy .` passed again for the missing `BINARY.SIZE` fix.
 
 The new tests passed. The old peekbox-imap tests passed.
 
 | file | note |
 | --- | --- |
 | crates/peekbox-imap/src/body.rs | `mask_nul` replaces each NUL with `0x80`. The length stays the same. |
-| crates/peekbox-imap/src/fetch.rs | A bad message does not erase the range. `BODY[]` masks NUL. `BINARY.PEEK[]` is a literal8. |
+| crates/peekbox-imap/src/fetch.rs | A bad message does not erase the range. `BODY[]` masks NUL. `BINARY.PEEK[]` is a literal8. A missing `BINARY.SIZE` is NIL. |
+| docs/IMAP.md | The capability list and the FETCH item list include `BINARY` and `BINARY.PEEK`. |
 | crates/peekbox-imap/src/session/command.rs | A store failure sends the good FETCH lines, then `NO store`. |
 | crates/peekbox-imap/src/session.rs | The capability list includes `BINARY` and `BINARY.PEEK`. |
