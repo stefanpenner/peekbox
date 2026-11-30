@@ -54,6 +54,10 @@ impl<S: ReadStore> ReadStore for SharedStore<S> {
         self.inner.list_manifest_meta(account, mailbox)
     }
 
+    fn note_fork(&self, account: &str, mailbox: &str, fork: bool) {
+        self.inner.note_fork(account, mailbox, fork);
+    }
+
     fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
         self.inner.load_manifest(key)
     }
@@ -343,14 +347,19 @@ mod tests {
         };
         plant(&store, &snap);
         plant(&store, &confirm);
-        let (metered, metrics) = wrap(store);
-        let view = read_mailbox(&metered, "ada", "inbox", None).expect("read");
+        let metrics = Arc::new(Metrics::new());
+        let shared = metered_store(
+            store,
+            Arc::clone(&metrics),
+            std::time::Duration::from_secs(30),
+        );
+        let view = read_mailbox(&shared, "ada", "inbox", None).expect("read");
         assert!(view.fork, "the read must observe a fork");
         assert_eq!(
             series_value(&metrics.render(), "peekbox_manifest_fork_total"),
             1
         );
-        let again = read_mailbox(&metered, "ada", "inbox", None).expect("again");
+        let again = read_mailbox(&shared, "ada", "inbox", None).expect("again");
         assert!(again.fork);
         assert_eq!(
             series_value(&metrics.render(), "peekbox_manifest_fork_total"),
