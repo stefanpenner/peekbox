@@ -1,15 +1,24 @@
 # warm-cache handoff
 
 Branch: warm-cache-e2e
-Base: c09b694169ed15ad664778332593c53584997537
-Code tip: 65047b914acdbb34f2723bd78e78f10f556df6f8
+Base: 704691ae9e4c352a991e2eb1d57b5fc4f039fd04
+Tip: 14069e4f16d6f6fc8555dc5ad1c386863589f128
 This note is the next commit. It does not change the code.
 
 A second read of the same mailbox does not call LIST, GET, or HEAD.
 The first read may call each of those once.
 SharedStore keeps the cache. A clone uses the same cache.
 
-The list window is 30 seconds. Tests advance a clock. They do not sleep.
+Two lists of one mailbox keep every key.
+The caller receives every key from its own list.
+A later older list does not erase a newer key.
+The returned list is the merged list.
+
+The list window is settings.idle_poll.
+main passes that duration into SharedStore.
+The default poll is 30 seconds.
+A window of 1 second sees a new key after the clock advances 1 second.
+Tests advance a clock. They do not sleep.
 After the window, the next read calls LIST once.
 That read calls GET only for a new manifest key.
 That read calls HEAD only for a blob with no stored size.
@@ -25,11 +34,14 @@ A fork stays visible.
 A cached view matches a MemoryStore read with no cache.
 UIDNEXT stays the value on the visible manifest.
 
-The process window is 30 seconds.
-It does not read idle_poll_secs from the config.
+The repair test failed first.
+The returned keys were ["old"]. The expected keys were ["old", "new"].
 
 Tests in crates/peekbox-store/src/cache.rs:
 
+- cache::tests::a_newer_list_stays_when_an_older_list_was_stored_first
+- cache::tests::a_later_older_list_does_not_erase_a_newer_key
+- cache::tests::a_one_second_window_sees_a_new_key
 - cache::tests::a_second_read_of_the_same_mailbox_does_not_list_get_or_head
 - cache::tests::a_poll_lists_once_and_skips_loaded_keys
 - cache::tests::a_new_key_after_the_poll_is_loaded_and_a_new_blob_is_headed_once
@@ -51,18 +63,21 @@ Test in crates/peekbox/src/store.rs:
 Files:
 
 - crates/peekbox-store/src/cache.rs
-- crates/peekbox-store/src/lib.rs
+- crates/peekbox/src/main.rs
 - crates/peekbox/src/store.rs
 
 Taste grade: gold
 
 | file | isolate | perf | read | note |
 | --- | --- | --- | --- | --- |
-| crates/peekbox-store/src/cache.rs | gold | gold | gold | a hit returns the kept bytes |
-| crates/peekbox/src/store.rs | gold | gold | gold | SharedStore keeps one cache |
+| crates/peekbox-store/src/cache.rs | gold | gold | gold | merge_rows keeps every key |
+| crates/peekbox/src/store.rs | gold | gold | gold | SharedStore takes the poll |
+| crates/peekbox/src/main.rs | gold | gold | gold | passes settings.idle_poll |
 
 ```
 crates/peekbox-store/src/cache.rs
+L0 keep_list
+L1   merge_rows core
 L0 list_manifest_meta
 L1   known_list core
 L0 load_manifest
@@ -71,7 +86,6 @@ L0 head_blob
 L1   known_size core
 ```
 
-The first failing run had list count 2. The expected count was 1.
 rustcheck --clippy passed for crates/peekbox-store.
 rustcheck --clippy passed for crates/peekbox.
 Toolchain: rustc 1.98.1. CARGO_TARGET_DIR=/Users/stef/.cache/cargo-target.
