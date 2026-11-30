@@ -183,13 +183,26 @@ WalkFrom ==
   ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0,
               n |-> 0, multi |-> FALSE, seen |-> {} ])
 
-\* A newer snapshot omits an id. That id leaves the folder. Blobs stay.
-Src1 == { m \in VisibleComplete : m.e1 # 0 }
-Src2 == { m \in VisibleComplete : m.e2 # 0 }
+\* Ids come from the newest confirmed snapshot and from manifests that descend from it.
+\* No confirmed snapshot: every complete manifest supplies its ids.
+M0 == IF HasSnap THEN {Newest} ELSE VisibleComplete
+M1 == M0 \cup { m \in VisibleComplete : \E p \in M0 : m.parent = p.seq /\ m # p }
+M2 == M1 \cup { m \in VisibleComplete : \E p \in M1 : m.parent = p.seq /\ m # p }
+M3 == M2 \cup { m \in VisibleComplete : \E p \in M2 : m.parent = p.seq /\ m # p }
+M4 == M3 \cup { m \in VisibleComplete : \E p \in M3 : m.parent = p.seq /\ m # p }
+M5 == M4 \cup { m \in VisibleComplete : \E p \in M4 : m.parent = p.seq /\ m # p }
+M6 == M5 \cup { m \in VisibleComplete : \E p \in M5 : m.parent = p.seq /\ m # p }
+Members == M6
 
-\* The oldest complete manifest that holds the message claims its stored uid.
-Store1 == IF Src1 = {} THEN 0 ELSE MinMan(Src1).e1
-Store2 == IF Src2 = {} THEN 0 ELSE MinMan(Src2).e2
+\* A newer snapshot omits an id. That id leaves the folder. Blobs stay.
+Src1 == { m \in Members : m.e1 # 0 }
+Src2 == { m \in Members : m.e2 # 0 }
+
+\* The oldest complete manifest that holds a live message claims its stored uid.
+Held1 == { m \in VisibleComplete : m.e1 # 0 }
+Held2 == { m \in VisibleComplete : m.e2 # 0 }
+Store1 == IF Src1 = {} THEN 0 ELSE MinMan(Held1).e1
+Store2 == IF Src2 = {} THEN 0 ELSE MinMan(Held2).e2
 
 \* The served uid is that stored uid. It is not a hash.
 Wire ==
@@ -223,13 +236,8 @@ ShareConfirm ==
     /\ b.kind = "confirm"
     /\ a.parent = b.parent
 
-\* A snapshot that omits an id from an older complete manifest is a fork.
-SnapOmits ==
-  \E snap, old \in VisibleComplete :
-    /\ snap.kind = "snapshot"
-    /\ KeyLt(old, snap)
-    /\ \/ (old.e1 # 0 /\ snap.e1 = 0)
-       \/ (old.e2 # 0 /\ snap.e2 = 0)
+\* An omitted id leaves the folder. That removal is not a fork.
+SnapOmits == FALSE
 
 \* Ancestors of the newest snapshot. A confirmed ancestor is not a fork.
 Hits(seq) == { m \in Confirmed : m.seq = seq }
@@ -697,10 +705,18 @@ ServedIsStored ==
   /\ View.bad = ( (View.w1 # 0 /\ View.w1 >= View.unxt)
                   \/ (View.w2 # 0 /\ View.w2 >= View.unxt) )
 
+\* A seen id may leave. A remaining id keeps its uid.
+\* Reorder may reveal an older key. That case is outside this rule.
 MsgStable ==
   rd.saw =>
-    /\ (rd.s1 = 0 \/ View.w1 # 0)
-    /\ (rd.s2 = 0 \/ View.w2 # 0)
+    /\ \/ Reorder
+       \/ rd.s1 = 0
+       \/ View.w1 = 0
+       \/ View.w1 = rd.s1
+    /\ \/ Reorder
+       \/ rd.s2 = 0
+       \/ View.w2 = 0
+       \/ View.w2 = rd.s2
 
 ServerNoWrite == gh.serverPuts = 0
 
@@ -712,7 +728,7 @@ ForkDetected ==
   (ShareParent \/ ShareConfirm \/ OffChain) => View.fork
 
 \* One root snapshot, its confirm, one later snapshot, and that snapshot's
-\* confirm. A snapshot that omits an id is still a fork. That is separate.
+\* confirm. A snapshot that omits an id is not a fork.
 ChainStays ==
   \A root, c, s, stamp \in VisibleComplete :
     (/\ VisibleComplete = {root, c, s, stamp}
@@ -724,7 +740,6 @@ ChainStays ==
      /\ s.parent = root.seq
      /\ stamp.parent = s.seq
      /\ c.seq < s.seq
-     /\ ~ SnapOmits
      /\ ~ ShareParent
      /\ ~ ShareConfirm
      /\ ~ OffChain

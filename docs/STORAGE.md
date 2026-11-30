@@ -184,20 +184,20 @@ The function is `peekbox_store::view::visible_view`.
 2. Load each object. Skip a manifest that is not valid JSON or that fails validation.
 3. Skip a manifest that is not complete. The reader never emits an entry from an incomplete manifest.
 4. A manifest with no child in the complete set is not confirmed. The reader does not use it as the visible tip.
-5. The visible `jmap_id` set is the union of every complete manifest. A newer snapshot does not hide an older complete manifest. When a snapshot omits a `jmap_id` that an older complete manifest has, record a fork and still emit that `jmap_id`.
+5. The visible `jmap_id` set is the newest confirmed snapshot, plus each manifest that descends from that snapshot. A newer snapshot omits an id. That id leaves the folder. This is not a fork. Blobs stay.
 6. When several confirmed children share a parent, record a fork and follow the lowest key for the flags of a shared `jmap_id`.
 7. The IMAP wire uid of a `jmap_id` is the stored `uid` on the oldest key that holds that id. A later manifest does not change that uid. A flag change keeps that uid.
 8. `UIDNEXT` is the `uidnext` on the visible manifest. `UIDNEXT` is greater than every uid in the view. A uid greater than or equal to `UIDNEXT` is invalid. The view does not use one past the highest uid.
 9. One `confirm` and one later `snapshot` may share a `parent`. That pair is one chain. The view fork stays false. A `snapshot` with no child is not a fork. A `delta` with no child is not a fork. A `delta` that has a child on that chain `parent` is a fork. A second `snapshot` that has a child and shares that `parent` is a fork. A second `confirm` that shares that `parent` is a fork. A confirmed manifest that is not an ancestor of the newest snapshot and is not on the walk is a fork.
 10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is the `uidvalidity` on the visible manifest.
 
-The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. Every `jmap_id` visible in `S` stays visible. It keeps the same wire uid.
+The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. An id that the newest snapshot omits leaves the folder. A remaining id keeps its uid.
 
 A new key that sorts before a key the reader already has is outside that property. TLA config `Reorder` checks it. A counterexample is a finding. Do not drop the invariant.
 
 The pointer may prefetch one GET. The choice still comes from the LIST.
 
-When a manifest GET returns not-found, LIST again. Start again at the newest confirmed snapshot. Do not emit a view from a partial walk. The new `jmap_id` set must contain the previous pin set. When it does not, return a store error and keep the pin. Do not emit a smaller set.
+When a manifest GET returns not-found, LIST again. Start again at the newest confirmed snapshot. Do not emit a view from a partial walk. When the read does not cover the pin, return a store error. Keep the pin. A snapshot that omits an id is not that error.
 
 ## Removal
 
