@@ -1,6 +1,7 @@
 //! One shared reader. The server clones the handle per socket.
 //! `Metered` records a Garage sample for each call.
 //! A list records the manifest count, the manifest age, and the prune total.
+//! A successful mailbox list records one load for `peekbox_store_up`.
 //! A mailbox read records one fork when the view has a fork.
 
 use std::collections::BTreeMap;
@@ -212,6 +213,7 @@ impl<S: ReadStore> ReadStore for Metered<S> {
     fn load_mailbox_list(&self, account: &str) -> Result<MailboxList, peekbox_store::Error> {
         let list = self.call("GET", || self.inner.load_mailbox_list(account))?;
         self.note_rejected(&list);
+        self.metrics.note_mailbox_list();
         Ok(list)
     }
 }
@@ -607,5 +609,79 @@ mod tests {
         assert_eq!(counts.lists(), lists);
         assert_eq!(counts.manifest_gets(), gets);
         assert_eq!(counts.heads(), heads);
+    }
+
+    #[test]
+    fn a_list_without_auth_leaves_store_up_at_zero() {
+        let (metered, metrics) = wrap(MemoryStore::new(""));
+        metered.load_mailbox_list("ada").expect("list");
+        assert_eq!(metrics.store_up(), 0);
+        metrics.note_auth_ok();
+        assert_eq!(metrics.store_up(), 1);
+    }
+
+    #[test]
+    fn a_failed_list_does_not_raise_store_up() {
+        let metrics = Arc::new(Metrics::new());
+        metrics.note_auth_ok();
+        let metered = Metered::new(NoTime, Arc::clone(&metrics));
+        assert!(metered.load_mailbox_list("ada").is_err());
+        assert_eq!(metrics.store_up(), 0);
+    }
+
+    struct OnceThenFail {
+        hits: AtomicUsize,
+    }
+
+    impl ReadStore for OnceThenFail {
+        fn list_manifests(
+            &self,
+            _account: &str,
+            _mailbox: &str,
+        ) -> Result<Vec<String>, peekbox_store::Error> {
+            Ok(Vec::new())
+        }
+
+        fn load_manifest(&self, _key: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn head_blob(&self, _hash: &str) -> Result<Option<u64>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn get_blob(&self, _hash: &str) -> Result<Option<Vec<u8>>, peekbox_store::Error> {
+            Ok(None)
+        }
+
+        fn load_mailbox_list(&self, _account: &str) -> Result<MailboxList, peekbox_store::Error> {
+            if self.hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(MailboxList {
+                    seq: 0,
+                    fork: false,
+                    rows: Vec::new(),
+                    rejected: Vec::new(),
+                })
+            } else {
+                Err(peekbox_store::Error::io("later"))
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_list_error_keeps_store_up_at_one() {
+        let metrics = Arc::new(Metrics::new());
+        metrics.note_auth_ok();
+        let metered = Metered::new(
+            OnceThenFail {
+                hits: AtomicUsize::new(0),
+            },
+            Arc::clone(&metrics),
+        );
+        metered.load_mailbox_list("ada").expect("first");
+        assert_eq!(metrics.store_up(), 1);
+        assert!(metered.load_mailbox_list("ada").is_err());
+        assert_eq!(metrics.store_up(), 1);
+        assert!(metrics.render().contains("peekbox_store_up 1\n"));
     }
 }

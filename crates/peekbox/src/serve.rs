@@ -429,6 +429,7 @@ fn apply(metrics: &Metrics, notes: &[Note], account: &str) {
                 let label = if ok { account } else { "" };
                 metrics.record_auth(mechanism, result, label);
                 if ok {
+                    metrics.note_auth_ok();
                     tracing::info!(mechanism, result = "ok", "auth");
                 } else {
                     metrics.record_error(MetricError::Auth, "");
@@ -549,7 +550,9 @@ mod tests {
     use peekbox_store::MemoryStore;
     use tokio::net::TcpListener;
 
-    use super::{note_store, off_runtime, pull_accepts, push_session};
+    use crate::gate::Note;
+
+    use super::{apply, note_store, off_runtime, pull_accepts, push_session};
 
     #[tokio::test]
     async fn store_work_can_block_on() {
@@ -759,6 +762,48 @@ mod tests {
             text.contains("peekbox_errors_total{type=\"store\",account=\"ada\"} 1\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_denied_auth_does_not_raise_store_up() {
+        let metrics = Metrics::new();
+        apply(
+            &metrics,
+            &[Note::Auth {
+                mechanism: "PLAIN",
+                ok: false,
+            }],
+            "ada",
+        );
+        metrics.note_mailbox_list();
+        assert_eq!(metrics.store_up(), 0);
+        apply(
+            &metrics,
+            &[Note::Auth {
+                mechanism: "PLAIN",
+                ok: true,
+            }],
+            "ada",
+        );
+        assert_eq!(metrics.store_up(), 1);
+    }
+
+    #[test]
+    fn auth_without_a_list_leaves_store_up_at_zero() {
+        let metrics = Metrics::new();
+        apply(
+            &metrics,
+            &[Note::Auth {
+                mechanism: "PLAIN",
+                ok: true,
+            }],
+            "ada",
+        );
+        assert_eq!(metrics.store_up(), 0);
+        metrics.note_mailbox_list();
+        assert_eq!(metrics.store_up(), 1);
+        note_store(&metrics, b"A1 NO store\r\n", "ada");
+        assert_eq!(metrics.store_up(), 1);
     }
 
     fn command_count(text: &str, name: &str) -> i64 {

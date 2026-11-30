@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use prometheus_client::encoding::prometheus_text::encode;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::counter::Counter;
@@ -40,6 +42,9 @@ pub struct Metrics {
     manifest_last_prune: Family<MailboxLabels, Gauge>,
     manifest_pruned: Family<MailboxLabels, Counter>,
     rejected_docs: Family<RejectedLabels, Counter>,
+    store_up: Gauge,
+    auth_ok: AtomicBool,
+    list_ok: AtomicBool,
 }
 
 impl Metrics {
@@ -144,6 +149,13 @@ impl Metrics {
             rejected_docs.clone(),
         );
 
+        let store_up = Gauge::default();
+        registry.register(
+            "peekbox_store_up",
+            "1 after IMAP auth and one mailbox list",
+            store_up.clone(),
+        );
+
         Self {
             registry,
             connections,
@@ -160,6 +172,36 @@ impl Metrics {
             manifest_last_prune,
             manifest_pruned,
             rejected_docs,
+            store_up,
+            auth_ok: AtomicBool::new(false),
+            list_ok: AtomicBool::new(false),
+        }
+    }
+
+    /// Record one successful IMAP authentication.
+    /// The gauge stays 0 until one mailbox list also loads.
+    pub fn note_auth_ok(&self) {
+        self.auth_ok.store(true, Ordering::Release);
+        self.publish_store_up();
+    }
+
+    /// Record one successful mailbox-list load.
+    /// The gauge stays 0 until IMAP authentication also succeeds.
+    pub fn note_mailbox_list(&self) {
+        self.list_ok.store(true, Ordering::Release);
+        self.publish_store_up();
+    }
+
+    /// `peekbox_store_up`.
+    /// `1` after auth and one mailbox list. It does not return to `0`.
+    #[must_use]
+    pub fn store_up(&self) -> i64 {
+        self.store_up.get()
+    }
+
+    fn publish_store_up(&self) {
+        if self.auth_ok.load(Ordering::Acquire) && self.list_ok.load(Ordering::Acquire) {
+            self.store_up.set(1);
         }
     }
 
@@ -397,6 +439,7 @@ mod tests {
         "peekbox_manifest_last_prune_timestamp_seconds",
         "peekbox_manifest_pruned_total",
         "peekbox_store_rejected_docs_total",
+        "peekbox_store_up",
     ];
 
     const HISTOGRAMS: &[&str] = &[
@@ -503,5 +546,32 @@ mod tests {
             name.strip_prefix(base)
                 .is_some_and(|rest| matches!(rest, "_bucket" | "_sum" | "_count"))
         })
+    }
+
+    #[test]
+    fn store_up_is_zero_until_auth_and_one_list() {
+        let metrics = Metrics::new();
+        let fresh = metrics.render();
+        assert!(fresh.contains("# TYPE peekbox_store_up gauge\n"), "{fresh}");
+        assert!(fresh.contains("peekbox_store_up 0\n"), "{fresh}");
+        assert!(!fresh.contains("peekbox_store_up{"), "{fresh}");
+        assert_eq!(metrics.store_up(), 0);
+
+        metrics.note_auth_ok();
+        assert_eq!(metrics.store_up(), 0, "auth without a list");
+
+        let listed = Metrics::new();
+        listed.note_mailbox_list();
+        assert_eq!(listed.store_up(), 0, "a list without auth");
+
+        metrics.note_mailbox_list();
+        assert_eq!(metrics.store_up(), 1);
+        assert!(metrics.render().contains("peekbox_store_up 1\n"));
+
+        listed.note_auth_ok();
+        assert_eq!(listed.store_up(), 1);
+        listed.note_auth_ok();
+        listed.note_mailbox_list();
+        assert_eq!(listed.store_up(), 1, "the gauge stays 1");
     }
 }
