@@ -26,7 +26,7 @@ The greeting is `* OK [CAPABILITY ...] peekbox ready`.
 
 Before login on TLS the list is:
 
-`IMAP4rev1`, `IDLE`, `UNSELECT`, `NAMESPACE`, `ID`, `BINARY`, `BINARY.PEEK`, `AUTH=PLAIN`, `AUTH=LOGIN`, `AUTH=OAUTHBEARER`, `AUTH=XOAUTH2`.
+`IMAP4rev1`, `IDLE`, `UNSELECT`, `NAMESPACE`, `ID`, `BINARY`, `BINARY.PEEK`, `SPECIAL-USE`, `AUTH=PLAIN`, `AUTH=LOGIN`, `AUTH=OAUTHBEARER`, `AUTH=XOAUTH2`.
 
 After login, omit every `AUTH=` item. A plain socket uses the same list plus `LOGINDISABLED`, and it omits every `AUTH=` item.
 
