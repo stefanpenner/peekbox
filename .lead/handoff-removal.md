@@ -1,9 +1,10 @@
 # removal handoff
 
 Branch: removal-e2e
-Branch tip: c500fb02118bc102c37dac718cf79066d9f26630
+Spec commit: c500fb02118bc102c37dac718cf79066d9f26630
+Branch tip: 705da4e7c511ef9ace510ecd47a17e6ad8ec7a62
 Base: e3d9b195e386ce38ac43e43e9fd096487a2eeee3
-This note is the next commit. It does not change the code.
+The commit after that tip only writes this line. It does not change the spec.
 
 The Rust view did not change. The Rust tests stay.
 The view is the newest confirmed snapshot, plus each manifest that descends from it.
