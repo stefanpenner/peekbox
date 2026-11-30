@@ -113,7 +113,9 @@ impl<S: ReadStore> Session<S> {
 
     fn select(&mut self, tag: &Tag<'_>, mailbox: &Mailbox<'_>) -> Vec<u8> {
         self.clear_selected();
-        let asked = names::mailbox_text(mailbox);
+        let Some(asked) = names::mailbox_text(mailbox) else {
+            return bad_encoding(tag);
+        };
         let boxes = match names::list_boxes(&self.store, &self.accounts) {
             Ok(boxes) => boxes,
             Err(err) => return no_store(tag, &err),
@@ -208,7 +210,9 @@ impl<S: ReadStore> Session<S> {
         wildcard: &ListMailbox<'_>,
         lsub: bool,
     ) -> Vec<u8> {
-        let wild = names::wildcard_text(wildcard);
+        let Some(wild) = names::wildcard_text(wildcard) else {
+            return bad_encoding(tag);
+        };
         if wild.is_empty() {
             return finish(tag, hierarchy_root(lsub), "list");
         }
@@ -220,7 +224,10 @@ impl<S: ReadStore> Session<S> {
         if wild.len() > MAX_WILD {
             return wire::bad(tag, "list");
         }
-        let pattern = format!("{}{wild}", names::mailbox_text(reference));
+        let Some(base) = names::mailbox_text(reference) else {
+            return bad_encoding(tag);
+        };
+        let pattern = format!("{base}{wild}");
         let mut out = Vec::new();
         for item in &boxes {
             if list_hit(&pattern, item) {
@@ -240,7 +247,10 @@ impl<S: ReadStore> Session<S> {
             Ok(boxes) => boxes,
             Err(err) => return no_store(tag, &err),
         };
-        let Some(hit) = names::find(&boxes, &names::mailbox_text(mailbox)) else {
+        let Some(asked) = names::mailbox_text(mailbox) else {
+            return bad_encoding(tag);
+        };
+        let Some(hit) = names::find(&boxes, &asked) else {
             return wire::no(tag, None, "no mailbox");
         };
         let pin = self.pin_of(&hit.account, &hit.id);
@@ -248,7 +258,7 @@ impl<S: ReadStore> Session<S> {
             Ok(view) => view,
             Err(err) => return no_store(tag, &err),
         };
-        let Ok(wire_box) = Mailbox::try_from(hit.wire.clone()) else {
+        let Ok(wire_box) = Mailbox::try_from(names::encode_wire(&hit.wire)) else {
             return wire::bad(tag, "status");
         };
         let items: Vec<StatusDataItem> = item_names
@@ -464,6 +474,10 @@ fn no_store(tag: &Tag<'_>, err: &Error) -> Vec<u8> {
     wire::no(tag, None, store_text(err))
 }
 
+fn bad_encoding(tag: &Tag<'_>) -> Vec<u8> {
+    wire::no(tag, None, "bad encoding")
+}
+
 #[cfg(test)]
 thread_local! {
     static SEEN_STORE_KIND: std::cell::Cell<Option<ErrorKind>> = const { std::cell::Cell::new(None) };
@@ -612,7 +626,7 @@ fn inbox_pattern(pattern: &str) -> Option<String> {
 }
 
 fn list_data(wire_name: &str, lsub: bool) -> Vec<u8> {
-    let Ok(mailbox) = Mailbox::try_from(wire_name.to_string()) else {
+    let Ok(mailbox) = Mailbox::try_from(names::encode_wire(wire_name)) else {
         return Vec::new();
     };
     let Ok(delimiter) = QuotedChar::try_from('/') else {
@@ -1253,6 +1267,75 @@ mod tests {
         let named = push(&mut imap, "A3 SELECT a\r\n");
         assert!(named.contains("[READ-ONLY]"), "{named}");
         assert!(!named.contains("no mailbox"), "{named}");
+    }
+
+    #[test]
+    fn list_encodes_eacute_and_select_of_that_form_opens_it() {
+        let store = open_store();
+        commit_rows(
+            &store,
+            "acct",
+            "s0",
+            &[
+                inbox_row(),
+                MailboxRow {
+                    id: "e".to_string(),
+                    name: "é".to_string(),
+                    role: None,
+                    parent: None,
+                },
+            ],
+        );
+        commit_mail(&store, "inbox", "s1", b"Subject: I\r\n\r\nINBOX-MAIL\r\n");
+        commit_mail(&store, "e", "s2", b"Subject: E\r\n\r\nE-MAIL\r\n");
+        let mut imap = Session::authenticated(store, accounts());
+        let list = push(&mut imap, "A1 LIST \"\" \"*\"\r\n");
+        assert!(list.contains("&AOk-"), "{list}");
+        assert!(!list.contains('é'), "{list}");
+        let selected = push(&mut imap, "A2 SELECT &AOk-\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        assert!(!selected.contains("no mailbox"), "{selected}");
+        let body = push(&mut imap, "A3 FETCH 1 BODY[]\r\n");
+        assert!(body.contains("E-MAIL"), "{body}");
+        assert!(!body.contains("INBOX-MAIL"), "{body}");
+        let lsub = push(&mut imap, "A4 LSUB \"\" &AOk-\r\n");
+        assert!(lsub.contains("&AOk-"), "{lsub}");
+        assert!(lsub.contains("A4 OK"), "{lsub}");
+        let status = push(&mut imap, "A5 STATUS &AOk- (MESSAGES)\r\n");
+        assert!(status.contains("&AOk-"), "{status}");
+        assert!(status.contains("MESSAGES"), "{status}");
+        assert!(status.contains("A5 OK"), "{status}");
+        assert!(!status.contains('é'), "{status}");
+        let examine = push(&mut imap, "A6 EXAMINE &AOk-\r\n");
+        assert!(examine.contains("[READ-ONLY]"), "{examine}");
+        assert!(!examine.contains("no mailbox"), "{examine}");
+    }
+
+    #[test]
+    fn a_bad_mailbox_encoding_returns_no() {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        let mut imap = Session::authenticated(store, accounts());
+        let lines = [
+            "A1 SELECT &AOk\r\n",
+            "A2 EXAMINE &\r\n",
+            "A3 LIST \"\" &AOk\r\n",
+            "A4 LSUB \"\" &\r\n",
+            "A5 STATUS &AOk (MESSAGES)\r\n",
+            "A6 SELECT &2AA-\r\n",
+            "A7 LIST & Sent\r\n",
+            "A8 SELECT &AOk-&AOk-\r\n",
+        ];
+        for line in lines {
+            let reply = push(&mut imap, line);
+            let tag = line.split_whitespace().next().unwrap_or(line);
+            assert!(
+                reply.contains(&format!("{tag} NO")) && reply.contains("bad encoding"),
+                "{line} -> {reply}"
+            );
+        }
+        let selected = push(&mut imap, "A9 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
     }
 
     #[test]
