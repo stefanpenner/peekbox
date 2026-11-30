@@ -199,6 +199,10 @@ The pointer may prefetch one GET. The choice still comes from the LIST.
 
 When a manifest GET returns not-found, LIST again. Start again at the newest confirmed snapshot. Do not emit a view from a partial walk. The new `jmap_id` set must contain the previous pin set. When it does not, return a store error and keep the pin. Do not emit a smaller set.
 
+## Removal
+
+A newer snapshot omits an id. That id leaves the folder. Blobs stay.
+
 ## Compact and prune
 
 A snapshot manifest has `kind` `snapshot` and the full entry list of the view at compact time. Its `parent` is the previous tip sequence.

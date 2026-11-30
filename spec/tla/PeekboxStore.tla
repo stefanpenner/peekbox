@@ -183,7 +183,7 @@ WalkFrom ==
   ELSE Walk([ seq |-> 0, e1 |-> 0, e2 |-> 0,
               n |-> 0, multi |-> FALSE, seen |-> {} ])
 
-\* Every complete manifest stays visible. A newer snapshot does not hide it.
+\* A newer snapshot omits an id. That id leaves the folder. Blobs stay.
 Src1 == { m \in VisibleComplete : m.e1 # 0 }
 Src2 == { m \in VisibleComplete : m.e2 # 0 }
 
