@@ -15,18 +15,17 @@ File: `spec/lean/Peekbox/Seqmap.lean`. Vector: `spec/vectors/bijection.json`.
 - `seqmap_bijection` — on a strictly sorted snapshot the two maps invert each other.
 - `bijection_vector` — uids `[1, 5, 9]`.
 
-## peekbox_store::uid::synth_uid
+## peekbox_store wire uid
 
 File: `spec/lean/Peekbox/Uid.lean`.
 
-- `fnvOffset_value` — offset basis `2166136261`.
-- `fnvPrime_value` — prime `16777619`.
-- `fnv1a_nil` — the empty id is the offset basis.
-- `fnv1a_cons` — one FNV-1a step.
-- `synthUid_eq_fnv` — `synth_uid` is FNV-1a with the high bit set.
-- `synthUid_deterministic` — equal bytes give the same uid.
-- `uint32OrAnd` — `(x ||| m) &&& m = m`.
-- `synthUid_highBit` — the high bit of every uid is set.
+- `wireUid_eq_stored` — the wire uid equals the stored uid.
+- `applyFlag_keeps_uid` — a flag change keeps the uid.
+- `served_uid_is_stored` — the served uid equals the stored uid.
+- `covers_10_11` — uidnext 12 covers uids 10 and 11.
+- `covers_rejects_equal` — uidnext 10 rejects uid 10.
+- `covers_iff` — covers is true when every uid is below uidnext.
+- `same_input_same_uid` — the same stored uid gives the same wire uid.
 
 ## peekbox_imap::seqset::parse_set, resolve_sequence, and resolve_uids
 

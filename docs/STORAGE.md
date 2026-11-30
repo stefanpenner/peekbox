@@ -186,10 +186,10 @@ The function is `peekbox_store::view::visible_view`.
 4. A manifest with no child in the complete set is not confirmed. The reader does not use it as the visible tip.
 5. The visible `jmap_id` set is the union of every complete manifest. A newer snapshot does not hide an older complete manifest. When a snapshot omits a `jmap_id` that an older complete manifest has, record a fork and still emit that `jmap_id`.
 6. When several confirmed children share a parent, record a fork and follow the lowest key for the flags of a shared `jmap_id`.
-7. The IMAP wire uid of a `jmap_id` is `peekbox_store::uid::synth_uid`. It is a function of that id only. A later manifest, and a lower key that appears later, do not change it. The stored `uid` on one writer chain still follows `merge`. A stored `uid` is not the IMAP wire uid.
-8. `synth_uid` is FNV-1a 32-bit with offset `2166136261` and prime `16777619`, then the high bit is set. A collision with a uid already in the view tries the hash of `jmap_id` plus one trailing NUL, then two NULs, then three. A fourth collision is `UidCollision`.
+7. The IMAP wire uid of a `jmap_id` is the stored `uid` on the oldest key that holds that id. A later manifest does not change that uid. A flag change keeps that uid.
+8. `UIDNEXT` is the `uidnext` on the visible manifest. `UIDNEXT` is greater than every uid in the view. A uid greater than or equal to `UIDNEXT` is invalid. The view does not use one past the highest uid.
 9. One `confirm` and one later `snapshot` may share a `parent`. That pair is one chain. The view fork stays false. A `snapshot` with no child is not a fork. A `delta` with no child is not a fork. A `delta` that has a child on that chain `parent` is a fork. A second `snapshot` that has a child and shares that `parent` is a fork. A second `confirm` that shares that `parent` is a fork. A confirmed manifest that is not an ancestor of the newest snapshot and is not on the walk is a fork.
-10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is 1.
+10. The IMAP snapshot is this view. Sequence numbers follow the wire uid order. `UIDVALIDITY` is the `uidvalidity` on the visible manifest.
 
 The subset property: take a set of confirmed manifests `S`. Add manifests whose keys are all greater than every key in `S`. Every `jmap_id` visible in `S` stays visible. It keeps the same wire uid.
 
