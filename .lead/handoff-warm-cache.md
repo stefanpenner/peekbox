@@ -2,18 +2,23 @@
 
 Branch: warm-cache-e2e
 Base: 704691ae9e4c352a991e2eb1d57b5fc4f039fd04
-Tip: fa9987ff2c44c38c28e765f6a03154ebda90f850
-Repair: 14069e4f16d6f6fc8555dc5ad1c386863589f128
-This note records that repair. It does not change the code.
+Repair: 2be504365933ad371a9cd36a61a61b3ea3febb32
+Tip: 2be504365933ad371a9cd36a61a61b3ea3febb32
+This note is the next commit. Its parent is the tip.
 
 A second read of the same mailbox does not call LIST, GET, or HEAD.
 The first read may call each of those once.
 SharedStore keeps the cache. A clone uses the same cache.
 
-Two lists of one mailbox keep every key.
-The caller receives every key from its own list.
+Two lists in one open window keep every key.
+The caller receives the merged list.
 A later older list does not erase a newer key.
-The returned list is the merged list.
+
+After the window, a list that started earlier keeps a newer key.
+That list does not move the window.
+A list that starts later replaces the rows.
+A key that list omits stays omitted.
+The open window still keeps a key a later list omits.
 
 The list window is settings.idle_poll.
 main passes that duration into SharedStore.
@@ -34,12 +39,18 @@ A pin that names a missing id still returns shrunk.
 A fork stays visible.
 A cached view matches a MemoryStore read with no cache.
 UIDNEXT stays the value on the visible manifest.
+Help text is unchanged.
 
-The repair test failed first.
-The returned keys were ["old"]. The expected keys were ["old", "new"].
+The late-list test failed first.
+The returned keys were ["old"]. The expected keys were ["new", "old"].
 
 Tests in crates/peekbox-store/src/cache.rs:
 
+- cache::tests::a_late_older_list_keeps_a_newer_key_after_the_window
+- cache::tests::a_later_list_after_the_window_drops_a_deleted_key
+- cache::tests::a_list_between_two_starts_keeps_the_newer_key_after_the_window
+- cache::tests::an_open_window_keeps_a_key_a_later_list_omits
+- cache::tests::a_slow_list_uses_the_start_time_from_before_the_list
 - cache::tests::a_newer_list_stays_when_an_older_list_was_stored_first
 - cache::tests::a_later_older_list_does_not_erase_a_newer_key
 - cache::tests::a_one_second_window_sees_a_new_key
@@ -64,23 +75,19 @@ Test in crates/peekbox/src/store.rs:
 Files:
 
 - crates/peekbox-store/src/cache.rs
-- crates/peekbox/src/main.rs
-- crates/peekbox/src/store.rs
 
 Taste grade: gold
 
 | file | isolate | perf | read | note |
 | --- | --- | --- | --- | --- |
-| crates/peekbox-store/src/cache.rs | gold | gold | gold | merge_rows keeps every key |
-| crates/peekbox/src/store.rs | gold | gold | gold | SharedStore takes the poll |
-| crates/peekbox/src/main.rs | gold | gold | gold | passes settings.idle_poll |
+| crates/peekbox-store/src/cache.rs | gold | gold | gold | note_list keeps a newer key |
 
 ```
 crates/peekbox-store/src/cache.rs
-L0 keep_list
-L1   merge_rows core
 L0 list_manifest_meta
-L1   known_list core
+L1   known_list
+L1   keep_list
+L2     note_list core
 L0 load_manifest
 L1   known_body core
 L0 head_blob
