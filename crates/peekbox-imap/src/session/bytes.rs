@@ -506,25 +506,54 @@ enum CommandTail {
 }
 
 fn command_tail(buffer: &[u8]) -> Option<CommandTail> {
-    let slots = command_open(buffer).map(|open| open.slots).unwrap_or(0);
     let mut index = 0;
     let mut slot = 0;
+    let mut slots = 0;
+    if let Some(open) = command_open(buffer) {
+        index = open.at;
+        slots = open.slots;
+    }
+    // Every complete argument advances the slot. That includes an atom such as `*`.
+    while slot < slots && index < buffer.len() {
+        if buffer[index] == b'{' {
+            let Some(header) = header_at(buffer, index) else {
+                break;
+            };
+            if header.sync && header.length > MAX_MAILBOX_LITERAL {
+                return Some(CommandTail::Header(header.end));
+            }
+            let Some(body_end) = literal_body_end(&header) else {
+                return Some(CommandTail::Header(header.end));
+            };
+            if buffer.len() < body_end {
+                return Some(CommandTail::Header(header.end));
+            }
+            index = body_end;
+        } else {
+            let Some(len) = argument_len(&buffer[index..]) else {
+                break;
+            };
+            index = index.saturating_add(len);
+        }
+        slot = slot.saturating_add(1);
+        if slot < slots && !take_space(buffer, &mut index) {
+            break;
+        }
+    }
     while index < buffer.len() {
         if buffer[index] == b'{' {
             if let Some(header) = header_at(buffer, index) {
                 // A rejected sync literal has no body. Do not skip its length.
-                if header.sync && (slot >= slots || header.length > MAX_MAILBOX_LITERAL) {
+                if header.sync {
                     return Some(CommandTail::Header(header.end));
                 }
-                let length = usize::try_from(header.length).unwrap_or(usize::MAX);
-                let Some(body_end) = header.end.checked_add(length) else {
+                let Some(body_end) = literal_body_end(&header) else {
                     return Some(CommandTail::Header(header.end));
                 };
                 if buffer.len() < body_end {
                     return Some(CommandTail::Header(header.end));
                 }
                 index = body_end;
-                slot = slot.saturating_add(1);
                 continue;
             }
         }
@@ -534,6 +563,11 @@ fn command_tail(buffer: &[u8]) -> Option<CommandTail> {
         index = index.saturating_add(1);
     }
     None
+}
+
+fn literal_body_end(header: &HeaderAt) -> Option<usize> {
+    let length = usize::try_from(header.length).unwrap_or(usize::MAX);
+    header.end.checked_add(length)
 }
 
 /// Decide the buffer and the reply for one rejected literal.

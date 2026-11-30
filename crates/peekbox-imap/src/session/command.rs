@@ -1486,6 +1486,25 @@ mod tests {
     }
 
     #[test]
+    fn a_list_atom_keeps_the_next_command() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 LIST {3}\r\n"), "+ continue\r\n");
+        let reply = push(&mut imap, "ABC * {0}\r\nA2 NOOP\r\n");
+        assert!(reply.contains("A1 BAD"), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+    }
+
+    #[test]
+    fn a_list_atom_keeps_a_following_status() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 LIST {3}\r\n"), "+ continue\r\n");
+        let reply = push(&mut imap, "ABC * {8}\r\nA2 STATUS INBOX (MESSAGES)\r\n");
+        assert!(reply.contains("A2 "), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+    }
+
+    #[test]
     fn a_nul_in_a_mailbox_literal_is_not_a_command() {
         let mut imap = Session::authenticated(eacute_store(), accounts());
         assert_eq!(push(&mut imap, "A1 SELECT {3}\r\n"), "+ continue\r\n");
