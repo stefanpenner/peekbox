@@ -2,7 +2,8 @@
 
 Branch: hierarchy-e2e
 Base: a8ad6ecd50c3ed6ffd25f2c71ae40aed0c5f4b45
-Code tip: 22dfbd59fe11bf195994fefcd036f5dcf5a3e8be
+Code tip: aa4995662468ff8892703f867de9a836dfc352af
+Name tip: 22dfbd59fe11bf195994fefcd036f5dcf5a3e8be
 This note is the next commit. It does not change the code.
 
 LIST shows a child as Archive/2025.
@@ -18,9 +19,12 @@ A null role has no special-use flag.
 `caps()` adds `SPECIAL-USE`. It does not read a session.
 Modified UTF-7 still encodes the finished wire name. `é` is `&AOk-`.
 
-The LIST bytes still omit the flags.
-`list_data` in `session/command.rs` sends an empty item list.
-This change does not edit that file.
+LIST now sends the flags.
+Archive with a child is `* LIST (\HasChildren \Archive) "/" Archive`.
+The child is `* LIST (\HasNoChildren) "/" Archive/2025`.
+Sent, Junk, and Trash use the same child flag plus `\Sent`, `\Junk`, or `\Trash`.
+LSUB uses the same flags.
+`%` does not return `Archive/2025`. `*` does.
 
 Tests in `crates/peekbox-imap/src/names.rs`:
 
@@ -64,11 +68,26 @@ L1   child_ids
 L1   attributes
 ```
 
-Leak: `session/command.rs:630` — isolate — `list_data` sends no child flag and no role flag.
+Session test: `list_shows_has_children_and_the_archive_role`.
 
-Before the change, `rustcheck crates/peekbox-imap` failed 10 tests and passed 84.
+Taste for `list_data`: gold.
+
+```
+crates/peekbox-imap/src/session/command.rs
+L0 list
+L1   list_hit
+L1   list_data
+L2     list_items core
+L2     data_line
+```
+
+The old leak is closed. `list_data` sends the child flag and the role flag.
+
+Before the flag change, `list_shows_has_children_and_the_archive_role` failed.
+The lines were `* LIST () "/" Archive` and `* LIST () "/" Archive/2025`.
 After the change, `rustcheck crates/peekbox-imap --clippy` passed.
 `rustcheck crates/peekbox` passed.
+Before the name change, `rustcheck crates/peekbox-imap` failed 10 tests and passed 84.
 Pedantic clippy still fails in `fetch.rs` and `session/bytes.rs`. This change does not edit those files.
 
 Do not land. Do not push.
