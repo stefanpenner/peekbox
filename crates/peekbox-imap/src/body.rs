@@ -19,6 +19,21 @@ pub(crate) fn nstring(bytes: &[u8]) -> NString<'_> {
     NString::try_from(bytes).unwrap_or(NString::NIL)
 }
 
+/// Replace each NUL byte with `0x80`. The length stays the same.
+#[must_use]
+pub(crate) fn mask_nul(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.contains(&0) {
+        return Cow::Borrowed(bytes);
+    }
+    let mut owned = bytes.to_vec();
+    for byte in &mut owned {
+        if *byte == 0 {
+            *byte = 0x80;
+        }
+    }
+    Cow::Owned(owned)
+}
+
 pub(crate) fn nstring_vec(bytes: Vec<u8>) -> NString<'static> {
     NString::try_from(bytes).unwrap_or(NString::NIL)
 }

@@ -286,8 +286,13 @@ impl<S: ReadStore> Session<S> {
             Err(err) => return no_store(tag, &err),
         };
         match fetch::fetch_lines(&mails, set, spec, uid) {
-            Ok(lines) => finish(tag, lines, "fetch"),
-            Err(fetch::FetchFail::Nul) => wire::no(tag, None, "store"),
+            Ok(lines) if lines.store => {
+                let mut out = lines.bytes;
+                out.extend(wire::no(tag, None, "store"));
+                out
+            }
+            Ok(lines) => finish(tag, lines.bytes, "fetch"),
+            Err(fetch::FetchFail::Nul | fetch::FetchFail::Item) => wire::no(tag, None, "store"),
             Err(fetch::FetchFail::Bad) => wire::bad(tag, "command unknown"),
         }
     }
@@ -839,23 +844,35 @@ mod tests {
         body
     }
 
+    fn has_window(hay: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && hay.windows(needle.len()).any(|window| window == needle)
+    }
+
     #[test]
-    fn a_present_body_with_a_nul_is_no_store() {
+    fn a_body_nul_is_masked_and_text_nul_is_no_store() {
         let _ = take_kind();
-        let mut imap = Session::authenticated(mailbox_with(&probe_nul()), accounts());
+        let body = probe_nul();
+        let mut replaced = body.clone();
+        let at = replaced.iter().position(|byte| *byte == 0).expect("nul");
+        replaced[at] = 0x80;
+        let mut imap = Session::authenticated(mailbox_with(&body), accounts());
         let selected = push(&mut imap, "A1 SELECT INBOX\r\n");
         assert!(selected.contains("[READ-ONLY]"), "{selected}");
-        for line in [
-            "A2 FETCH 1 BODY[]\r\n",
-            "A3 FETCH 1 RFC822\r\n",
-            "A4 FETCH 1 RFC822.TEXT\r\n",
-        ] {
-            let reply = push(&mut imap, line);
-            assert!(reply.contains(" NO "), "{reply}");
-            assert!(reply.contains("store"), "{reply}");
-            assert!(!reply.contains("NIL"), "{reply}");
-            assert!(!reply.contains("BAD"), "{reply}");
+        for line in ["A2 FETCH 1 BODY[]\r\n", "A3 FETCH 1 RFC822\r\n"] {
+            let reply = imap.push(line.as_bytes());
+            assert!(has_window(&reply, &replaced), "{reply:?}");
+            assert!(!has_window(&reply, &body), "{reply:?}");
+            assert!(has_window(&reply, b" OK "), "{reply:?}");
+            assert!(!has_window(&reply, b"NIL"), "{reply:?}");
+            assert!(!has_window(&reply, b" NO "), "{reply:?}");
+            assert!(!has_window(&reply, b"BAD"), "{reply:?}");
         }
+        let reply = push(&mut imap, "A4 FETCH 1 RFC822.TEXT\r\n");
+        assert!(reply.contains(" NO "), "{reply}");
+        assert!(reply.contains("store"), "{reply}");
+        assert!(!reply.contains("NIL"), "{reply}");
+        assert!(!reply.contains("BAD"), "{reply}");
+        assert!(!reply.contains("OK"), "{reply}");
         assert_eq!(take_kind(), None);
         let header = push(&mut imap, "A5 FETCH 1 BODY[HEADER]\r\n");
         assert!(header.contains("Subject: hi"), "{header}");

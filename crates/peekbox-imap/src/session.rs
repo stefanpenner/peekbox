@@ -51,6 +51,7 @@ pub struct Session<S> {
 }
 
 /// Capability names for one socket.
+/// The list always includes `BINARY` and `BINARY.PEEK`.
 /// `plain` adds `LOGINDISABLED`.
 /// `before_login` on TLS adds the auth mechanisms.
 /// After login, the list adds neither.
@@ -62,7 +63,11 @@ pub fn caps(plain: bool, before_login: bool) -> Vec<Capability<'static>> {
         Capability::Unselect,
         Capability::Namespace,
         Capability::Id,
+        Capability::Binary,
     ];
+    if let Ok(peek) = Capability::try_from("BINARY.PEEK") {
+        caps.push(peek);
+    }
     if plain {
         caps.push(Capability::LoginDisabled);
     } else if before_login {
