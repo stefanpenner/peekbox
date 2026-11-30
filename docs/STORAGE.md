@@ -131,9 +131,9 @@ A list object has the keys `v`, `seq`, `parent`, `kind`, `account`, `uidvalidity
 
 A list row has the keys `id`, `name`, `role`, and `parent`. `parent` is a mailbox id or null. A row with no `parent` key is an error. `role` is `inbox`, `archive`, `drafts`, `sent`, `junk`, `trash`, or null. Any other role is an error. At most one inbox. A name has no `/`, no ASCII control byte, no `*`, and no `%`. Rows are sorted by `id`. A child list contains every parent id.
 
-A contact object has the keys `v`, `seq`, `parent`, `kind`, `account`, `entries`, and optional `jmap_state`. It has no `uidnext` and no `uidvalidity`. Either key is an error. An unknown key is an error. Each entry is `{"id","vcf","json"}` with blob hashes. The IMAP server does not read the contacts tree.
+A contact object has the keys `v`, `seq`, `parent`, `kind`, `account`, `entries`, and optional `jmap_state`. It has no `uidnext` and no `uidvalidity`. Either key is an error. An unknown key is an error. Each entry is `{"id","vcf","json"}` with blob hashes. The store reads contact snapshots when it loads a mailbox list. The store also reads them when it resumes. IMAP commands do not serve contacts.
 
-When the server loads a mailbox list, a document that fails to parse adds one to `peekbox_store_rejected_docs_total`. The labels are `kind` and `reason`. `kind` is `list`. The server logs one warning. The warning has the key. The warning does not have the body.
+When the server loads a mailbox list, a document that fails to parse adds one to `peekbox_store_rejected_docs_total`. The labels are `kind` and `reason`. A rejected list uses kind `list`. A rejected contact uses kind `contact`. The server logs one warning. The warning has the key. The warning does not have the body.
 
 ## Commit
 
