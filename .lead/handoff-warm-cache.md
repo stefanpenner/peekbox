@@ -2,8 +2,9 @@
 
 Branch: warm-cache-e2e
 Base: 704691ae9e4c352a991e2eb1d57b5fc4f039fd04
-Tip: 14069e4f16d6f6fc8555dc5ad1c386863589f128
-This note is the next commit. It does not change the code.
+Tip: a06da10b0a6755671d0e40ae67eba0d7594bd616
+Repair: 14069e4f16d6f6fc8555dc5ad1c386863589f128
+This note records that repair. It does not change the code.
 
 A second read of the same mailbox does not call LIST, GET, or HEAD.
 The first read may call each of those once.
