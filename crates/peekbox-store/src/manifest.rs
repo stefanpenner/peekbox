@@ -306,11 +306,13 @@ pub fn valid_flag(flag: &str) -> bool {
             && bytes[1].is_ascii_alphabetic()
             && bytes[2..].iter().all(u8::is_ascii_alphanumeric);
     }
-    (1..=31).contains(&bytes.len())
-        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'$')
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'$' | b'_' | b'.' | b'-'))
+    (1..=64).contains(&bytes.len()) && bytes.iter().all(|byte| is_keyword_atom(*byte))
+}
+
+/// `ATOM-CHAR` is `%x21-7E` except the IMAP atom-specials.
+fn is_keyword_atom(byte: u8) -> bool {
+    matches!(byte, 0x21..=0x7e)
+        && !matches!(byte, b'(' | b')' | b'{' | b'%' | b'*' | b'"' | b'\\' | b']')
 }
 
 /// `true` when the date matches the contract pattern.
@@ -479,7 +481,7 @@ impl RawManifest {
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_flag, Kind, Manifest};
+    use super::{valid_flag, Entry, Kind, Manifest};
 
     #[test]
     fn recent_and_bad_flags_fail() {
@@ -488,6 +490,42 @@ mod tests {
         assert!(valid_flag("$Forwarded"));
         assert!(!valid_flag(""));
         assert!(!valid_flag(" has space"));
+    }
+
+    fn manifest_with_flag(flag: &str) -> Manifest {
+        Manifest {
+            v: 1,
+            seq: 1,
+            parent: 0,
+            kind: Kind::Delta,
+            account: "acct".to_string(),
+            mailbox: "box".to_string(),
+            uidvalidity: 1,
+            uidnext: 2,
+            jmap_state: None,
+            entries: vec![Entry {
+                uid: 1,
+                blob: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+                    .to_string(),
+                flags: vec![flag.to_string()],
+                internaldate: "2026-11-27T00:00:00Z".to_string(),
+                size: 5,
+                jmap_id: "A".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_keyword_of_64_bytes_passes_check_shape() {
+        let manifest = manifest_with_flag(&"a".repeat(64));
+        assert_eq!(manifest.uidnext, 2);
+        assert!(manifest.check_shape(None).is_ok());
+        assert!(manifest_with_flag(&"a".repeat(65))
+            .check_shape(None)
+            .is_err());
+        assert!(manifest_with_flag("a+b").check_shape(None).is_ok());
+        assert!(manifest_with_flag("*").check_shape(None).is_err());
+        assert!(!valid_flag(&format!("\\{}", "A".repeat(63))));
     }
 
     #[test]
