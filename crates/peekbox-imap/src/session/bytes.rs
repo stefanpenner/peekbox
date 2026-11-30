@@ -162,14 +162,23 @@ impl<S: ReadStore> Session<S> {
 
     fn fail_mailbox(&mut self, buffer: Vec<u8>) -> Step {
         self.mailbox_plus = None;
-        let Some(end) = command_tail(&buffer) else {
-            let tag = command_tag(&buffer);
-            return self.reject_out(tag, Vec::new(), 0, false);
-        };
-        let line_end = end.saturating_sub(2);
-        let line = buffer[..line_end].to_vec();
-        self.buffer = buffer[end..].to_vec();
-        Step::Out(wire::reply_line(&line))
+        match command_tail(&buffer) {
+            Some(CommandTail::Line(end)) => {
+                let line_end = end.saturating_sub(2);
+                let line = buffer[..line_end].to_vec();
+                self.buffer = buffer[end..].to_vec();
+                Step::Out(wire::reply_line(&line))
+            }
+            Some(CommandTail::Header(end)) => {
+                let tag = command_tag(&buffer);
+                let rest = buffer[end.min(buffer.len())..].to_vec();
+                self.reject_out(tag, rest, 0, false)
+            }
+            None => {
+                let tag = command_tag(&buffer);
+                self.reject_out(tag, Vec::new(), 0, false)
+            }
+        }
     }
 
     /// A rejected sync literal is not read. Bytes after the header are the next command.
@@ -487,22 +496,33 @@ fn quoted_len(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-fn command_tail(buffer: &[u8]) -> Option<usize> {
+/// Where a failed command ends.
+enum CommandTail {
+    /// Index after the CRLF. The bytes after it are the next command.
+    Line(usize),
+    /// Index after a literal header whose body is not in the buffer.
+    /// Those bytes are the next command. The body is not read.
+    Header(usize),
+}
+
+fn command_tail(buffer: &[u8]) -> Option<CommandTail> {
     let mut index = 0;
     while index < buffer.len() {
         if buffer[index] == b'{' {
             if let Some(header) = header_at(buffer, index) {
                 let length = usize::try_from(header.length).unwrap_or(usize::MAX);
-                let body_end = header.end.checked_add(length)?;
+                let Some(body_end) = header.end.checked_add(length) else {
+                    return Some(CommandTail::Header(header.end));
+                };
                 if buffer.len() < body_end {
-                    return None;
+                    return Some(CommandTail::Header(header.end));
                 }
                 index = body_end;
                 continue;
             }
         }
         if buffer[index] == b'\r' && buffer.get(index.saturating_add(1)) == Some(&b'\n') {
-            return Some(index.saturating_add(2));
+            return Some(CommandTail::Line(index.saturating_add(2)));
         }
         index = index.saturating_add(1);
     }

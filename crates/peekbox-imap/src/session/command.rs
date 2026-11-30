@@ -1457,6 +1457,17 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_mailbox_command_keeps_the_same_buffer_tail() {
+        let mut imap = Session::authenticated(eacute_store(), accounts());
+        assert_eq!(push(&mut imap, "A1 SELECT {5}\r\n"), "+ continue\r\n");
+        let reply = push(&mut imap, "INBOX {100}\r\nA2 NOOP\r\n");
+        assert!(reply.contains("A1 BAD"), "{reply}");
+        assert!(reply.contains("literal"), "{reply}");
+        assert!(!reply.contains('+'), "{reply}");
+        assert!(reply.contains("A2 OK"), "{reply}");
+    }
+
+    #[test]
     fn a_nul_in_a_mailbox_literal_is_not_a_command() {
         let mut imap = Session::authenticated(eacute_store(), accounts());
         assert_eq!(push(&mut imap, "A1 SELECT {3}\r\n"), "+ continue\r\n");
