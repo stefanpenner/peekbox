@@ -1,6 +1,7 @@
 //! Merge incoming mail onto a manifest. No entry is removed.
 
 use crate::error::Error;
+use crate::keywords::map_keywords;
 use crate::manifest::{valid_date, valid_flag, valid_jmap_id, Entry, Manifest};
 
 /// One incoming change. A repeated `jmap_id` keeps the stored blob and size.
@@ -78,12 +79,22 @@ pub fn merge(prev: &Manifest, incoming: &[Incoming]) -> Result<Manifest, Error> 
 }
 
 fn normalize_flags(flags: &[String]) -> Result<Vec<String>, Error> {
-    let mut out = flags.to_vec();
-    for flag in &out {
-        if !valid_flag(flag) {
-            return Err(Error::invalid("flag"));
+    let mut out = Vec::with_capacity(flags.len());
+    let mut keywords = Vec::new();
+    for flag in flags {
+        if flag.starts_with('\\') {
+            if !valid_flag(flag) {
+                return Err(Error::invalid("flag"));
+            }
+            out.push(flag.clone());
+        } else {
+            keywords.push(flag.clone());
         }
     }
+
+    let mapped = map_keywords(&keywords);
+    out.extend(mapped.flags);
+
     out.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
     if out.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(Error::invalid("duplicate flag"));
@@ -153,6 +164,68 @@ mod tests {
         assert_eq!(got.entries[1].uid, 2);
         assert_eq!(got.entries[1].blob, WORLD);
         assert!(got.entries[1].flags.is_empty());
+    }
+
+    #[test]
+    fn jmap_keywords_become_imap_flags() {
+        let incoming = [Incoming {
+            jmap_id: "B".to_string(),
+            blob: WORLD.to_string(),
+            flags: vec![
+                "$seen".to_string(),
+                "$label1".to_string(),
+                "$Forwarded".to_string(),
+                "Seen".to_string(),
+            ],
+            internaldate: "2026-11-27T02:00:00Z".to_string(),
+            size: 5,
+        }];
+        let got = merge(&prev(), &incoming).unwrap();
+        assert_eq!(got.uidnext, 3);
+        assert_eq!(got.entries[0].uid, 1);
+        assert_eq!(got.entries[1].uid, 2);
+        assert_eq!(
+            got.entries[1].flags,
+            vec![
+                "$Forwarded".to_string(),
+                "$label1".to_string(),
+                "Seen".to_string(),
+                "\\Seen".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dropped_keyword_keeps_uidnext() {
+        let incoming = [Incoming {
+            jmap_id: "A".to_string(),
+            blob: WORLD.to_string(),
+            flags: vec!["$flagged".to_string(), "bad flag".to_string()],
+            internaldate: "2026-11-27T01:00:00Z".to_string(),
+            size: 9,
+        }];
+        let got = merge(&prev(), &incoming).unwrap();
+        assert_eq!(got.uidnext, 2);
+        assert_eq!(got.entries.len(), 1);
+        assert_eq!(got.entries[0].uid, 1);
+        assert_eq!(got.entries[0].flags, vec!["\\Flagged".to_string()]);
+        assert_eq!(got.entries[0].size, 5);
+    }
+
+    #[test]
+    fn a_64_byte_keyword_is_stored() {
+        let keyword = "a".repeat(64);
+        let incoming = [Incoming {
+            jmap_id: "B".to_string(),
+            blob: WORLD.to_string(),
+            flags: vec![keyword.clone()],
+            internaldate: "2026-11-27T02:00:00Z".to_string(),
+            size: 5,
+        }];
+        let got = merge(&prev(), &incoming).unwrap();
+        assert_eq!(got.uidnext, 3);
+        assert_eq!(got.entries[1].uid, 2);
+        assert_eq!(got.entries[1].flags, vec![keyword]);
     }
 
     #[test]

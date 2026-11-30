@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod commit;
 pub mod error;
 pub mod key;
+pub mod keywords;
 pub mod manifest;
 pub mod memory;
 pub mod merge;
