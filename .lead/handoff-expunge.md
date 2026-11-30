@@ -1,9 +1,9 @@
 # expunge handoff
 
 Branch: expunge-e2e
-Tip: a7d89e07b61139f7b69f3c57fc3aeaf452c3b7cb
+Tip: eda140fdd7aeb85ed9bac8ccba228796d7f4aa2e
 Base: ff524e85a0217f72311de9622ecd246e972c9f0c
-This note is not in that commit.
+This note is the next commit. It does not change the code.
 
 SELECT stores the uid order on Selected.
 NOOP and IDLE send EXPUNGE when the next view lacks a stored uid.
@@ -15,17 +15,26 @@ The reply does not send UIDNEXT.
 A client EXPUNGE command still returns NO [READ-ONLY].
 An empty open view stays the pin error. The shrunk-pin test still returns NO store.
 
+`docs/IMAP.md` says NOOP and IDLE send EXPUNGE when a uid leaves.
+They send EXISTS when the count grows.
+CLOSE and UNSELECT still do not expunge.
+
 Test:
 
 - session::command::tests::a_departed_message_is_expunge_for_its_old_sequence
+- session::command::tests::the_second_expunge_uses_the_sequence_that_remains
 
 Before the fix, NOOP returned `A2 NO store`.
 After the fix, NOOP and IDLE each send `* 1 EXPUNGE`.
 FETCH 1 UID returns the second uid.
 The next NOOP does not send EXPUNGE again.
+Two uids leave and one uid stays.
+The lines are `* 1 EXPUNGE` and then `* 2 EXPUNGE`.
+The second sequence is the sequence in the set that remains.
 
 Command: rustcheck crates/peekbox-imap --clippy
 Result: PASS. fmt, clippy, and the crate tests were ok.
+The two-uid test passed on the current code. Production code did not change.
 Toolchain: rustc 1.98.1. CARGO_TARGET_DIR=/Users/stef/.cache/cargo-target.
 
 ## Taste
