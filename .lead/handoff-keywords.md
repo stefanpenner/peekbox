@@ -3,12 +3,16 @@
 Branch: keywords-e2e
 Base: a8ad6ecd50c3ed6ffd25f2c71ae40aed0c5f4b45
 Code tip: 32c8dd3c000d6abf5bb8e936b457788e32eb1e1d
+Map tip: 523a9bdfe7d10562494d9ab0550e3a834a7b4b86
+Branch tip: f902bda34f862e504736c0cd66a1f6333f4d84f8
 This note is the next commit. It does not change the code.
 
 `$seen` becomes `\Seen`. `$flagged` becomes `\Flagged`. `$answered` becomes `\Answered`. `$draft` becomes `\Draft`.
 `$label1` stays `$label1`. `$Forwarded` stays `$Forwarded`.
 A keyword `Seen` stays `Seen`.
-A valid IMAP atom of at most 64 bytes stays.
+A valid IMAP atom of at most 64 bytes stays. `check_shape` accepts that keyword.
+A keyword of 65 bytes does not pass `check_shape`.
+`a+b` passes `valid_flag`. A system flag keeps the old length rule.
 Any other keyword is dropped. `map_keywords` reports the drop count.
 `normalize_flags` calls `map_keywords`.
 A flag that already starts with `\` still uses `valid_flag`. `\Recent` is still an error.
@@ -32,6 +36,10 @@ Tests in crates/peekbox-store/src/merge.rs:
 - jmap_keywords_become_imap_flags
 - a_dropped_keyword_keeps_uidnext
 - a_64_byte_keyword_is_stored
+
+Tests in crates/peekbox-store/src/manifest.rs:
+
+- a_keyword_of_64_bytes_passes_check_shape
 
 Before the map, `$seen` stayed `$seen`.
 `bad flag` returned an invalid flag.
@@ -66,8 +74,9 @@ L1   normalize_flags
 L2     map_keywords core
 ```
 
-Leak: crates/peekbox-store/src/manifest.rs:299 — isolate — valid_flag still allows at most 31 bytes. The map allows 64 bytes. check_shape still rejects the longer keyword. This change does not edit that file.
+`valid_flag` accepts a keyword of 64 bytes. A keyword of 65 bytes fails.
+A system flag still uses the old rule. `\Recent` stays rejected.
 
-BLOCKED: crates/peekbox-store/src/manifest.rs
-A 64-byte keyword stays in merge.
-A mailbox commit still rejects that keyword in check_shape.
+Leak: crates/peekbox-store/src/manifest.rs:313 — isolate — `is_keyword_atom` copies the map atom rule. `keywords.rs` still has that rule. This change does not edit `keywords.rs`.
+
+`docs/STORAGE.md` still shows the old 31-byte flag pattern. This change does not edit that file.
