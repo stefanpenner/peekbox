@@ -1,5 +1,6 @@
 //! Mailbox read cache.
 //! A list expires after the poll window. A manifest body stays. A verified blob size stays.
+//! A list that started earlier keeps a newer key and does not move the window.
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -48,6 +49,7 @@ struct State {
 
 struct ListHit {
     at_ms: u64,
+    started_ms: u64,
     rows: Vec<ListedManifest>,
 }
 
@@ -91,31 +93,15 @@ impl<S> Cached<S> {
         &self,
         account: &str,
         mailbox: &str,
+        started_ms: u64,
         rows: Vec<ListedManifest>,
     ) -> Vec<ListedManifest> {
         let mut state = self.lock();
         let id = (account.to_string(), mailbox.to_string());
         let now = self.clock.ms();
-        let merged = state.lists.get(&id).and_then(|hit| {
-            fresh(hit, now, self.poll_ms).then(|| (hit.at_ms, merge_rows(&hit.rows, &rows)))
-        });
-        if let Some((at_ms, rows)) = merged {
-            state.lists.insert(
-                id,
-                ListHit {
-                    at_ms,
-                    rows: rows.clone(),
-                },
-            );
-            return rows;
-        }
-        state.lists.insert(
-            id,
-            ListHit {
-                at_ms: now,
-                rows: rows.clone(),
-            },
-        );
+        let next = note_list(state.lists.get(&id), started_ms, now, self.poll_ms, &rows);
+        let rows = next.rows.clone();
+        state.lists.insert(id, next);
         rows
     }
 
@@ -151,6 +137,37 @@ fn poll_ms(poll: Duration) -> u64 {
 
 fn fresh(hit: &ListHit, now: u64, poll_ms: u64) -> bool {
     now.saturating_sub(hit.at_ms) < poll_ms
+}
+
+/// The open window unions both lists.
+/// An earlier start, after the window, keeps the newer key and the old window time.
+/// A later start replaces the rows.
+fn note_list(
+    hit: Option<&ListHit>,
+    started_ms: u64,
+    now: u64,
+    poll_ms: u64,
+    incoming: &[ListedManifest],
+) -> ListHit {
+    let Some(hit) = hit else {
+        return ListHit {
+            at_ms: now,
+            started_ms,
+            rows: incoming.to_vec(),
+        };
+    };
+    if fresh(hit, now, poll_ms) || started_ms < hit.started_ms {
+        return ListHit {
+            at_ms: hit.at_ms,
+            started_ms: hit.started_ms.max(started_ms),
+            rows: merge_rows(&hit.rows, incoming),
+        };
+    }
+    ListHit {
+        at_ms: now,
+        started_ms,
+        rows: incoming.to_vec(),
+    }
 }
 
 /// Keep every stored key. Add every key from this list. The same key keeps the later time.
@@ -221,8 +238,9 @@ impl<S: ReadStore> ReadStore for Cached<S> {
             return Ok(rows);
         }
 
+        let started_ms = self.clock.ms();
         let rows = self.inner.list_manifest_meta(account, mailbox)?;
-        Ok(self.keep_list(account, mailbox, rows))
+        Ok(self.keep_list(account, mailbox, started_ms, rows))
     }
 
     fn note_fork(&self, account: &str, mailbox: &str, fork: bool) {
@@ -265,7 +283,7 @@ impl<S: ReadStore> ReadStore for Cached<S> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
     use std::time::Duration;
 
     use super::{note_body, note_size, Cached};
@@ -446,11 +464,67 @@ mod tests {
         }
     }
 
+    fn stored_keys<S>(cached: &Cached<S>, account: &str, mailbox: &str) -> Vec<String> {
+        let id = (account.to_string(), mailbox.to_string());
+        cached
+            .lock()
+            .lists
+            .get(&id)
+            .map(|hit| hit.rows.iter().map(|row| row.key.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    struct ClockJump {
+        now: Arc<AtomicU64>,
+        calls: AtomicUsize,
+        inner: MemoryStore,
+        peer: Arc<OnceLock<Cached<Arc<ClockJump>>>>,
+    }
+
+    impl ReadStore for Arc<ClockJump> {
+        fn list_manifests(&self, account: &str, mailbox: &str) -> Result<Vec<String>, Error> {
+            self.inner.list_manifests(account, mailbox)
+        }
+
+        fn list_manifest_meta(
+            &self,
+            account: &str,
+            mailbox: &str,
+        ) -> Result<Vec<ListedManifest>, Error> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) > 0 {
+                return Ok(vec![listed("new")]);
+            }
+            self.now.store(10, Ordering::Relaxed);
+            let Some(cached) = self.peer.get() else {
+                panic!("peer cache");
+            };
+            let _ = cached.list_manifest_meta(account, mailbox)?;
+            advance(&self.now);
+            Ok(vec![listed("old")])
+        }
+
+        fn load_manifest(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.inner.load_manifest(key)
+        }
+
+        fn head_blob(&self, hash: &str) -> Result<Option<u64>, Error> {
+            self.inner.head_blob(hash)
+        }
+
+        fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+            self.inner.get_blob(hash)
+        }
+
+        fn load_mailbox_list(&self, account: &str) -> Result<crate::catalog::MailboxList, Error> {
+            self.inner.load_mailbox_list(account)
+        }
+    }
+
     #[test]
     fn a_newer_list_stays_when_an_older_list_was_stored_first() {
         let cached = Cached::with_clock(MemoryStore::new(""), POLL, clock());
-        let _ = cached.keep_list("acct", "box", vec![listed("old")]);
-        let got = cached.keep_list("acct", "box", vec![listed("old"), listed("new")]);
+        let _ = cached.keep_list("acct", "box", 0, vec![listed("old")]);
+        let got = cached.keep_list("acct", "box", 10, vec![listed("old"), listed("new")]);
         let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(keys, ["old", "new"]);
     }
@@ -458,12 +532,84 @@ mod tests {
     #[test]
     fn a_later_older_list_does_not_erase_a_newer_key() {
         let cached = Cached::with_clock(MemoryStore::new(""), POLL, clock());
-        let _ = cached.keep_list("acct", "box", vec![listed("old"), listed("new")]);
-        let got = cached.keep_list("acct", "box", vec![listed("old")]);
+        let _ = cached.keep_list("acct", "box", 10, vec![listed("old"), listed("new")]);
+        let got = cached.keep_list("acct", "box", 0, vec![listed("old")]);
         let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(keys, ["old", "new"]);
         let stored = cached.known_list("acct", "box").unwrap();
         assert!(stored.iter().any(|row| row.key == "new"));
+    }
+
+    #[test]
+    fn a_late_older_list_keeps_a_newer_key_after_the_window() {
+        let now = clock();
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, Arc::clone(&now));
+        let _ = cached.keep_list("acct", "box", 20, vec![listed("new")]);
+        advance(&now);
+        let got = cached.keep_list("acct", "box", 0, vec![listed("old")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["new", "old"]);
+        assert!(stored_keys(&cached, "acct", "box").contains(&"new".to_string()));
+        assert!(cached.known_list("acct", "box").is_none());
+    }
+
+    #[test]
+    fn a_later_list_after_the_window_drops_a_deleted_key() {
+        let now = clock();
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, Arc::clone(&now));
+        let _ = cached.keep_list("acct", "box", 0, vec![listed("keep"), listed("gone")]);
+        advance(&now);
+        let got = cached.keep_list("acct", "box", 1, vec![listed("keep")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["keep"]);
+        assert!(!stored_keys(&cached, "acct", "box").contains(&"gone".to_string()));
+        let fresh_rows = cached.known_list("acct", "box").unwrap();
+        assert!(fresh_rows.iter().all(|row| row.key != "gone"));
+    }
+
+    #[test]
+    fn an_open_window_keeps_a_key_a_later_list_omits() {
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, clock());
+        let _ = cached.keep_list("acct", "box", 0, vec![listed("keep"), listed("stay")]);
+        let got = cached.keep_list("acct", "box", 5, vec![listed("keep")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["keep", "stay"]);
+    }
+
+    #[test]
+    fn a_list_between_two_starts_keeps_the_newer_key_after_the_window() {
+        let now = clock();
+        let cached = Cached::with_clock(MemoryStore::new(""), POLL, Arc::clone(&now));
+        let _ = cached.keep_list("acct", "box", 0, vec![listed("old")]);
+        let _ = cached.keep_list("acct", "box", 10, vec![listed("old"), listed("new")]);
+        advance(&now);
+        let got = cached.keep_list("acct", "box", 5, vec![listed("old")]);
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["old", "new"]);
+        assert!(stored_keys(&cached, "acct", "box").contains(&"new".to_string()));
+        assert!(cached.known_list("acct", "box").is_none());
+    }
+
+    #[test]
+    fn a_slow_list_uses_the_start_time_from_before_the_list() {
+        let now = clock();
+        let peer = Arc::new(OnceLock::new());
+        let jump = Arc::new(ClockJump {
+            now: Arc::clone(&now),
+            calls: AtomicUsize::new(0),
+            inner: MemoryStore::new(""),
+            peer: Arc::clone(&peer),
+        });
+        let cached = Cached::with_clock(Arc::clone(&jump), POLL, Arc::clone(&now));
+        assert!(peer.set(cached).is_ok());
+        let Some(cached) = peer.get() else {
+            panic!("peer cache");
+        };
+        let got = cached.list_manifest_meta("acct", "box").unwrap();
+        let keys: Vec<_> = got.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["new", "old"]);
+        assert!(stored_keys(cached, "acct", "box").contains(&"new".to_string()));
+        assert!(cached.known_list("acct", "box").is_none());
     }
 
     #[test]
