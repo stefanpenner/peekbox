@@ -31,6 +31,8 @@ struct Selected {
     account: String,
     mailbox_id: String,
     pin: BTreeSet<String>,
+    /// UID order from the last accepted view. Sequence 1 is the first uid.
+    uids: Vec<u32>,
     pinned_at: Instant,
 }
 
@@ -46,7 +48,6 @@ pub struct Session<S> {
     /// End index of a mailbox literal that already got one `+`.
     mailbox_plus: Option<usize>,
     selected: Option<Selected>,
-    last_exists: Option<u32>,
     idle_tag: Option<Tag<'static>>,
     max_pin_secs: u64,
     command_names: Vec<&'static str>,
@@ -164,7 +165,6 @@ impl<S: ReadStore> Session<S> {
             discard: 0,
             mailbox_plus: None,
             selected: None,
-            last_exists: None,
             idle_tag: None,
             max_pin_secs: 86_400,
             command_names: Vec::new(),

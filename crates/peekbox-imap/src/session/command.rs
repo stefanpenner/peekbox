@@ -103,7 +103,6 @@ impl<S: ReadStore> Session<S> {
     fn logout(&mut self, tag: &Tag<'_>) -> Vec<u8> {
         self.phase = Phase::Logout;
         self.selected = None;
-        self.last_exists = None;
         self.idle_tag = None;
         self.discard = 0;
         self.mailbox_plus = None;
@@ -134,13 +133,14 @@ impl<S: ReadStore> Session<S> {
             .iter()
             .map(|entry| entry.jmap_id.clone())
             .collect();
+        let uids = view.entries.iter().map(|entry| entry.uid).collect();
         self.selected = Some(Selected {
             account: hit.account.clone(),
             mailbox_id: hit.id.clone(),
             pin,
+            uids,
             pinned_at: Instant::now(),
         });
-        self.last_exists = Some(count);
         select_bytes(tag, &view, count)
     }
 
@@ -150,7 +150,6 @@ impl<S: ReadStore> Session<S> {
         }
         self.idle_tag = None;
         self.selected = None;
-        self.last_exists = None;
     }
 
     fn check(&self, tag: &Tag<'_>) -> Vec<u8> {
@@ -344,21 +343,72 @@ impl<S: ReadStore> Session<S> {
     }
 
     fn exists_bytes(&mut self) -> Result<Vec<u8>, Error> {
-        let Some(selected) = &self.selected else {
-            return Ok(Vec::new());
-        };
-        let view = mail::load_view(
-            &self.store,
-            &selected.account,
-            &selected.mailbox_id,
-            Some(&selected.pin),
-        )?;
-        let count = mail::count_u32(view.entries.len());
-        if self.last_exists == Some(count) {
+        if self.selected.is_none() {
             return Ok(Vec::new());
         }
-        self.last_exists = Some(count);
-        Ok(wire::data_line(Data::Exists(count)))
+        let view = self.next_view()?;
+        if self.uids_match(&view) {
+            return Ok(Vec::new());
+        }
+        let bytes = uid_change(&self.selected.as_ref().expect("selected").uids, &view);
+        self.keep_view(&view);
+        Ok(bytes)
+    }
+
+    fn next_view(&mut self) -> Result<VisibleView, Error> {
+        let pinned = {
+            let selected = self
+                .selected
+                .as_ref()
+                .ok_or_else(|| Error::invalid("selected"))?;
+            mail::load_view(
+                &self.store,
+                &selected.account,
+                &selected.mailbox_id,
+                Some(&selected.pin),
+            )
+        };
+        match pinned {
+            Ok(view) => Ok(view),
+            Err(err) if err.kind() == ErrorKind::Shrunk => self.view_after_shrink(err),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn view_after_shrink(&self, err: Error) -> Result<VisibleView, Error> {
+        let Some(selected) = &self.selected else {
+            return Err(err);
+        };
+        let open = mail::load_view(&self.store, &selected.account, &selected.mailbox_id, None)?;
+        // An empty open view stays the pin error.
+        if open.entries.is_empty() {
+            return Err(err);
+        }
+        Ok(open)
+    }
+
+    fn uids_match(&self, view: &VisibleView) -> bool {
+        let Some(selected) = &self.selected else {
+            return false;
+        };
+        selected.uids.len() == view.entries.len()
+            && selected
+                .uids
+                .iter()
+                .zip(view.entries.iter())
+                .all(|(uid, entry)| *uid == entry.uid)
+    }
+
+    fn keep_view(&mut self, view: &VisibleView) {
+        let Some(selected) = &mut self.selected else {
+            return;
+        };
+        selected.uids = view.entries.iter().map(|entry| entry.uid).collect();
+        selected.pin = view
+            .entries
+            .iter()
+            .map(|entry| entry.jmap_id.clone())
+            .collect();
     }
 
     pub(super) fn exists_result(&mut self) -> Vec<u8> {
@@ -465,6 +515,40 @@ pub fn needs_auth(body: &CommandBody<'_>) -> bool {
             | CommandBody::Authenticate { .. }
             | CommandBody::Id { .. }
     )
+}
+
+fn uid_change(old: &[u32], view: &VisibleView) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut removed = 0u32;
+    for (index, uid) in old.iter().enumerate() {
+        if view_has(view, *uid) {
+            continue;
+        }
+        // Each later EXPUNGE uses the sequence in the set that remains.
+        let seq = mail::count_u32(index)
+            .saturating_add(1)
+            .saturating_sub(removed);
+        removed = removed.saturating_add(1);
+        if let Some(seq) = std::num::NonZeroU32::new(seq) {
+            out.extend(wire::data_line(Data::Expunge(seq)));
+        }
+    }
+    if view
+        .entries
+        .iter()
+        .any(|entry| old.binary_search(&entry.uid).is_err())
+    {
+        out.extend(wire::data_line(Data::Exists(mail::count_u32(
+            view.entries.len(),
+        ))));
+    }
+    out
+}
+
+fn view_has(view: &VisibleView, uid: u32) -> bool {
+    view.entries
+        .binary_search_by_key(&uid, |entry| entry.uid)
+        .is_ok()
 }
 
 fn finish(tag: &Tag<'_>, mut bytes: Vec<u8>, text: &str) -> Vec<u8> {
@@ -707,9 +791,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    use peekbox_store::key::{self, hash16};
     use peekbox_store::{
-        CommitStore, Error, ErrorKind, JmapState, MailIn, MailboxList, MailboxRole, MailboxRow,
-        MemoryStore, ReadStore,
+        CommitStore, Error, ErrorKind, JmapState, Kind, MailIn, MailboxList, MailboxRole,
+        MailboxRow, Manifest, MemoryStore, ReadStore,
     };
 
     use super::SEEN_STORE_KIND;
@@ -1808,5 +1893,87 @@ mod tests {
             .expect("uid number")
             .trim_end_matches(')')
             .to_string()
+    }
+
+    #[test]
+    fn a_departed_message_is_expunge_for_its_old_sequence() {
+        let store = two_message_store();
+        let mut client = Session::authenticated(store.clone(), accounts());
+        let mut idle = Session::authenticated(store.clone(), accounts());
+        let selected = push(&mut client, "A1 SELECT INBOX\r\n");
+        assert!(selected.contains("[READ-ONLY]"), "{selected}");
+        push(&mut idle, "B1 SELECT INBOX\r\n");
+        let idling = push(&mut idle, "B2 IDLE\r\n");
+        assert!(idling.contains("idling"), "{idling}");
+        let uid = leave_the_first_uid(&store);
+        let open = peekbox_store::read_mailbox(&store, "acct", "inbox", None).expect("open");
+        assert_eq!(open.entries.len(), 1);
+        assert_eq!(open.entries[0].uid, uid);
+        assert_eq!(open.uidvalidity, 1);
+        let noop = push(&mut client, "A2 NOOP\r\n");
+        assert!(noop.contains("* 1 EXPUNGE"), "{noop}");
+        assert!(noop.contains("A2 OK"), "{noop}");
+        assert!(!noop.contains("UIDNEXT"), "{noop}");
+        let poll = String::from_utf8(idle.poll_idle()).expect("utf8");
+        assert!(poll.contains("* 1 EXPUNGE"), "{poll}");
+        assert!(!poll.contains(" NO "), "{poll}");
+        let fetched = push(&mut client, "A3 FETCH 1 (UID)\r\n");
+        assert!(fetched.contains(&format!("UID {uid}")), "{fetched}");
+        assert!(fetched.contains("A3 OK"), "{fetched}");
+        let denied = push(&mut client, "A4 EXPUNGE\r\n");
+        assert!(denied.contains("NO [READ-ONLY]"), "{denied}");
+        let quiet = push(&mut client, "A5 NOOP\r\n");
+        assert!(!quiet.contains("EXPUNGE"), "{quiet}");
+        assert!(quiet.contains("A5 OK"), "{quiet}");
+    }
+
+    fn two_message_store() -> MemoryStore {
+        let store = open_store();
+        commit_rows(&store, "acct", "s0", &[inbox_row()]);
+        let state = JmapState::new("s1", "m", "c", "a").expect("state");
+        let _ = store
+            .commit_mailbox(
+                "acct",
+                "inbox",
+                &[
+                    mail_in("A", &[], b"Subject: A\r\n\r\nfirst\r\n"),
+                    mail_in("B", &[], b"Subject: B\r\n\r\nsecond\r\n"),
+                ],
+                &state,
+            )
+            .expect("mail");
+        store
+    }
+
+    fn leave_the_first_uid(store: &MemoryStore) -> u32 {
+        let view = peekbox_store::read_mailbox(store, "acct", "inbox", None).expect("view");
+        let second = view
+            .entries
+            .iter()
+            .find(|entry| entry.jmap_id == "B")
+            .expect("second")
+            .clone();
+        let uid = second.uid;
+        let manifest = Manifest {
+            v: 1,
+            seq: view.seq.saturating_add(2).max(1),
+            parent: 0,
+            kind: Kind::Snapshot,
+            account: "acct".to_string(),
+            mailbox: "inbox".to_string(),
+            uidvalidity: view.uidvalidity,
+            uidnext: view.uidnext,
+            jmap_state: Some(JmapState::new("s9", "m", "c", "a").expect("state")),
+            entries: vec![second],
+        };
+        let body = manifest.canonical().expect("body");
+        let key = key::manifest_key("", "acct", "inbox", manifest.seq, &hash16(&body));
+        for old in store.reader_keys() {
+            if old.contains("manifests/") {
+                store.hide_key(&old);
+            }
+        }
+        store.plant(&key, &body);
+        uid
     }
 }
