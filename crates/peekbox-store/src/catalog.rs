@@ -618,7 +618,8 @@ fn project<'a, T: Clone + 'a>(
     nodes: impl Iterator<Item = Node<'a, T>>,
     id_of: impl Fn(&T) -> &str,
 ) -> Projected<T> {
-    let nodes: Vec<Node<'_, T>> = nodes.collect();
+    // A document with no child is not visible. `confirmed` means a child names this seq.
+    let nodes: Vec<Node<'_, T>> = nodes.filter(|node| node.confirmed).collect();
     let walked = walk_chain(&nodes);
     let losing = losing_set(&nodes, &walked.losing_roots, &walked.chain);
     let sets = id_sets(&nodes, &id_of);
@@ -1436,7 +1437,11 @@ mod tests {
             &state("s2"),
         )
         .is_err());
-        assert_eq!(ids_of(&store), vec!["in".to_string(), "sent".to_string()]);
+        assert_eq!(ids_of(&store), vec!["in".to_string()]);
+        let kept = store
+            .list_meta(&key::mailbox_list_prefix("", "acct"))
+            .unwrap();
+        assert_eq!(kept.len(), 3);
     }
 
     #[test]
@@ -1605,6 +1610,10 @@ mod tests {
             &state("s2"),
         )
         .is_err());
+        let kept = store
+            .list_meta(&key::contact_snapshot_prefix("", "acct"))
+            .unwrap();
+        assert_eq!(kept.len(), 3);
         let ack = super::commit_contacts(&store, "acct", &[], &state("s3")).unwrap();
         let body = store.get(&ack.data_key).unwrap().unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
@@ -1615,7 +1624,11 @@ mod tests {
             .map(|row| row["id"].as_str().unwrap())
             .collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec!["c", "d"]);
+        assert_eq!(ids, vec!["c"]);
+        let kept = store
+            .list_meta(&key::contact_snapshot_prefix("", "acct"))
+            .unwrap();
+        assert_eq!(kept.len(), 5);
     }
 
     fn evil_list(seq: u64, parent: u64) -> Vec<u8> {
