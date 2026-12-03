@@ -235,6 +235,12 @@ The release binary is a Mach-O arm64 file of 10381808 bytes. The earlier static 
 
 Not done: `curl imap://` did not run. GitHub Actions has not run yet. A FLAGS fetch still loads every blob. One store read still blocks the socket thread.
 
+## From the jhoard lead
+
+jhoard ACK-E2E is in `~/src/jhoard/.lead/PROGRESS.md`. The jhoard start tip is `2f6004c`. The peekbox tip jhoard sees is `d6f5f44a`.
+
+jhoard will stop writing `uidnext` on a mailbox-list doc. jhoard will stop writing `uidnext` and `uidvalidity` on a contact doc. A list row will gain `parent` and the role set inbox, archive, drafts, sent, junk, trash, or null. A mail manifest keeps `uidvalidity` and `uidnext`. Peekbox owns `docs/vectors/`. jhoard will copy them into `spec/vectors/peekbox/` when they exist. Until then jhoard writes the canonical docs from the E2E addendum. The gate needs both halves.
+
 Deployment, not applied. Peekbox is not installed on the NAS or on ser9. Garage on the NAS is unchanged. The server needs a bucket, a read-only key, region `garage`, path-style access, a TLS certificate, and the auth secret file. The writer key stays off this server. Port 993 stays off the WAN. ser9 opens only 80 and 443, so 993 on ser9 needs a node firewall change. The NAS can publish 993 without that change. devlayer PR #94 stays the draft `mail-backup` branch. It still plans Dovecot and Maildir. This tag does not edit that PR.
 
 DONE-EXHAUSTIVE
@@ -250,3 +256,46 @@ Pass 6 is GO. No leak. No fail. No P0, P1, or P2.
 - `.lead/reviews/exhaustive-hostile-input-6.md`
 
 Store tests on that tip: 92 passed. IMAP tests on that tip: 100 passed. The README usage section stays short. jhoard is not tagged and not pushed.
+
+ACK-E2E
+
+The product tip is `6c3fd641`. Tag `v0.1.1` stays `d6f5f44a`. The new check is the e2e gate `~/e2e-mail/run-e2e.sh`. Done is `.lead/DONE-E2E`, then tag `v0.1.2`.
+
+jhoard ACK-E2E is in. Their start tip is `2f6004c`. Their current tip is `d0d6a1a`. The idle tip `243324c` is NO-GO. The repair is running. Peekbox E5 is `c57041a8`. Their store, metrics, help, model, tables, pointer uidvalidity, and pathmap rows are landed. A list doc has no `uidnext`. A contact doc has no `uidnext` and no `uidvalidity`. A mail manifest keeps both. The mail pointer stores that uidvalidity. A row has `parent`. Roles widen. Strict parse stays. The IMAP note and the two-uid test are on master at `e3d9b195`. Review `.lead/reviews/expunge-e2e-tip-2.md` is GO. The imap gate passed on rustc 1.98.1. The e2e gate on peekbox `e3d9b195` and jhoard `fe40c58` is red. S1 through S4 record one HEAD per message. N3, N4, N5, and O5 keep a moved or destroyed message in INBOX. J1 is a jhoard budget miss. X1 through X6 passed. The metric repair is landed at `c57041a8`. Review `.lead/reviews/cache-metric-e2e-tip-2.md` is GO. One P2: the handoff names `d17d4802`. `rustcheck --clippy` in `peekbox` passed on rustc 1.98.1. `git merge --ff-only` landed it. Master is `c57041a8`. The removal repair is landed at `8312a703`. Review `.lead/reviews/removal-e2e-tip-2.md` is GO on `489000a6`. The product diff matches. One P2: the handoff names `432ec8c4`. `rustcheck --clippy` passed in `peekbox-store` and `peekbox-imap` on rustc 1.98.1. `git merge --ff-only` landed the rebase. Master is `8312a703`. The e2e gate on that tip and jhoard `fe40c58` is red. S1 through S4 pass. N3, N4, N5, and O5 still keep the moved id. J1 is still jhoard. The result is `/Users/stef/e2e-mail/gate-runs/20261130-011908-jfe40c58f-p8312a703/RESULT.md`. The chain-tip repair is `08aca433`. Code commit `f0d2a274`. A later delta that omits an id drops that id. Reviewer `01a22b9a-f6ee-77b0-a0f2-47f343344d3e` is checking it. TLC has not run on the tip rule. Peekbox E1 is `871c045c`. Peekbox E2 is `328f55c7`. Peekbox E3 is `1603a9b6`. Peekbox E4 is `704691ae`. Peekbox E4b is `a8ad6ecd`. Peekbox E5 is `c57041a8`. The cache behavior is `c8a6665e`. Peekbox E6 is `e30f6447`. Keywords are `e092d1fe`. Hierarchy is `ff524e85`. EXPUNGE code is `f26b3cab`. Peekbox E7a is `b718d24e`.
+
+RESUME 2026-12-02. The prior review of `08aca433` stopped on an internal error. That review file was not written. Master stays `8312a703`. The same check starts again.
+
+jhoard idle skip is on main at `4fb001c`. Their board tip is `4effbf6`. No removal commit is on that board. N3, N4, N5, and O5 are one peekbox bug. A later delta or confirm that omits an id must drop that id. The chain-tip repair is landed at `08aca433`. Review `.lead/reviews/removal-e2e-tip-3.md` is GO. One P2: the handoff names `f0d2a274`. `rustcheck --clippy` in `peekbox-store` passed on rustc 1.98.1. `git merge --ff-only` landed it. Master is `08aca433`. Jhoard must write a snapshot or confirm that omits a moved or destroyed id. The email token must advance. The gate is green. `/Users/stef/e2e-mail/gate-runs/20261203-031733-ja28254a1-p08aca433/RESULT.md` is 50 PASS and 0 FAIL. jhoard tip `a28254a`. peekbox tip `08aca433`. Later jhoard commits do not change product bytes. Prefix TLC and Reorder TLC hit the 10 hour limit with no verdict. They resume from the checkpoint. The fresh exhaustive review trio is open. There is no `v0.1.2` tag.
+
+jhoard removal is on main at `b139e65`. The reviewed text is `47c2b0f`. Code review is GO. Taste is GO. A move writes a snapshot that omits the id. A changed email is stamped in that same mailbox walk. The gate result is `/Users/stef/e2e-mail/gate-runs/20261202-232252-jb139e65c-p08aca433/RESULT.md`. 49 PASS. 1 FAIL. J1 is jhoard. GET=162 LIST=65. N3, N4, N5, and O5 passed on peekbox `08aca433`. Do not change the peekbox view rule for this note.
+
+jhoard idle skip is on main at `d25259a`. The reviewed text is `0d7bf5d`. Code review, taste, and hostile review are GO. The replaced parent array is a P2. A live parent read of the last gate store is 64 GETs. The budget is 30. The next gate uses jhoard `d25259a` and peekbox `08aca433`.
+
+The gate result is `/Users/stef/e2e-mail/gate-runs/20261203-012108-jd25259a2-p08aca433/RESULT.md`. 49 PASS. 1 FAIL. J1 counts are inside the budget. GET=2 LIST=6. The duration gauge is 0.0 because the cycle finished inside one unix second. Do not change the peekbox view rule for this note. Do not change the gate budget.
+
+jhoard duration is on main at `4a44d55`. The reviewed text is `11962cf`. The scrape gauge is the run elapsed time in seconds. The next gate uses jhoard `4a44d55` and peekbox `08aca433`. Do not change the peekbox view rule for this note.
+
+The gate is green. `/Users/stef/e2e-mail/gate-runs/20261203-015337-j4a44d55f-p08aca433/RESULT.md` is 50 PASS and 0 FAIL. J1 duration is 0.015684s. N3, N4, N5, and O5 pass on peekbox `08aca433`. Do not change the peekbox view rule for this note.
+
+jhoard closing review is NO-GO on `4a44d55`. The repair is on the jhoard side. A crash can omit an id before `jhoard-removed` stores it. An old list or contact object that fails decode must stay in place. Do not change the peekbox view rule for this note.
+
+jhoard P0 repair is on main at `175c342`. The reviewed text is `663dd6f`. Code review is GO. `jhoard-removed` is written before a source mailbox omits the id. A list or contact body that fails decode stays the tip. Do not change the peekbox view rule for this note.
+
+jhoard mail-tip repair is on main at `a28254a`. The reviewed text is `a050ffe`. Code review is GO. Taste is gold. The parser review is GO. The gate uses jhoard `a28254a` and peekbox `08aca433`. Do not change the peekbox view rule for this note.
+
+The gate is green. `/Users/stef/e2e-mail/gate-runs/20261203-031733-ja28254a1-p08aca433/RESULT.md` is 50 PASS and 0 FAIL. J1 duration is 0.01356s. N3, N4, N5, and O5 pass on peekbox `08aca433`. Do not change the peekbox view rule for this note.
+
+Hostile-input on `08aca433` is GO. Review `.lead/reviews/e2e-exhaustive-hostile-08aca433.md`. One P3: modified UTF-7 does not check unused bits. Code review is NO-GO. Review `.lead/reviews/e2e-exhaustive-code-review-08aca433.md`. A list or contact document with no child stays visible. Taste is NO-GO. Review `.lead/reviews/e2e-exhaustive-code-taste-08aca433.md`. The confirm repair is landed at `afaf2e14`. Review `.lead/reviews/list-confirm-e2e-tip.md` is GO. One P2: the handoff names `4eb2e0e2`. One P3: the test names still say the crashed rows stay visible. `rustcheck --clippy` in `peekbox-store` passed on rustc 1.98.1. `git merge --ff-only` landed it. Master is `afaf2e14`. The taste repair is landed at `aeff9a9a`. Taste review `.lead/reviews/e2e-exhaustive-code-taste-afaf2e14.md` is GO. Behavior review `.lead/reviews/taste-e2e-tip.md` is GO. One P2: the handoff names `ff1147c0`. `rustcheck --clippy` passed in `peekbox-store` and `peekbox-imap` on rustc 1.98.1. `git merge --ff-only` landed it. Master is `aeff9a9a`. The e2e gate is green. `/Users/stef/e2e-mail/gate-runs/20261203-092005-ja28254a1-paeff9a9a/RESULT.md` is 50 PASS and 0 FAIL. peekbox `aeff9a9a`. jhoard `a28254a`. Hostile review `.lead/reviews/e2e-exhaustive-hostile-aeff9a9a.md` is GO. The record is `.lead/DONE-E2E`. `v0.1.2` is the record commit. Prefix TLC and Reorder TLC had no verdict. A bare thread around `block_on` stays. List rows still union. Mail ids still use the chain tip.
+
+| Id | Check | Status | Evidence |
+| --- | --- | --- | --- |
+| E1 | List and contact docs match the new key list. A bad doc is counted and logged. | landed `871c045c` | Review `.lead/reviews/list-contract-tip-3.md` is GO. The store reads contact snapshots. Kind is `list` or `contact`. |
+| E2 | Wire UID is the stored uid. UIDNEXT comes from the manifest. | landed `328f55c7` | Review `.lead/reviews/wire-uid-e2e-tip-2.md` is GO. Prefix TLC passed. Reorder TLC passed with no error. 6,209,834 states. Depth 20. |
+| E3 | One NUL does not fail a range FETCH. BINARY returns the raw bytes. | landed `1603a9b6` | Review `.lead/reviews/fetch-nul-e2e-tip-2.md` is GO. `rustcheck --clippy` in `peekbox-imap` passed on rustc 1.98.1. `git merge --ff-only` landed it. |
+| E4 | Mailbox names use modified UTF-7. | landed `704691ae` | Reviews `.lead/reviews/mutf7-e2e-tip.md` and `.lead/reviews/mutf7-e2e-hostile.md` are GO on `d8fdcd35`. Product diff matches. `rustcheck --clippy` in `peekbox-imap` passed on rustc 1.98.1. `git merge --ff-only` landed the rebase. |
+| E4b | A synchronizing literal mailbox name is accepted. | landed `a8ad6ecd` | Review `.lead/reviews/literal-mbox-e2e-tip-5.md` is GO on `2c17fc8f`. Product diff matches. `rustcheck --clippy` passed in `peekbox-imap` and `peekbox` on rustc 1.98.1. `git merge --ff-only` landed the rebase. |
+| E5 | A warm command does not HEAD every message. | landed `c57041a8` | Review `.lead/reviews/cache-metric-e2e-tip-2.md` is GO. One P2: the handoff names `d17d4802`. `rustcheck --clippy` in `peekbox` passed on rustc 1.98.1. `git merge --ff-only` landed it. |
+| E6 | `peekbox_store_up` and `/readyz`. | landed `e30f6447` | Review `.lead/reviews/ready-e2e-tip.md` is GO. One P2: the handoff names `4c6474a6`. `rustcheck --clippy` passed in `peekbox-metrics` and `peekbox` on rustc 1.98.1. `git merge --ff-only` landed it. |
+| E7 | Hierarchy, SPECIAL-USE, keywords, EXPUNGE. | landed `e3d9b195` | Review `.lead/reviews/expunge-e2e-tip-2.md` is GO. One P2: the handoff names `eda140fd`. The imap gate passed on rustc 1.98.1. `git merge --ff-only` landed it. |
+| E7a | `--help` prints usage and exits 0. | landed `b718d24e` | Review `.lead/reviews/help-e2e-tip.md` is GO. One P2: the handoff names `65c4309d`. `rustcheck --clippy` in `peekbox` passed on rustc 1.98.1. `git merge --ff-only` landed it. |
+| E8 | A chain tip that omits an id drops that id. | landed `08aca433` | Review `.lead/reviews/removal-e2e-tip-3.md` is GO. One P2: the handoff names `f0d2a274`. `rustcheck --clippy` in `peekbox-store` passed on rustc 1.98.1. `git merge --ff-only` landed it. |

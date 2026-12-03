@@ -1,0 +1,83 @@
+# DONE-E2E
+
+The gate is green.
+
+peekbox `aeff9a9a783b1e70eefdc2a97aeeec090a541324`
+jhoard `a28254a104e55d5a4e79d5e927a0af68b3f57ad6`
+
+Result file: `/Users/stef/e2e-mail/gate-runs/20261203-092005-ja28254a1-paeff9a9a/RESULT.md`
+
+50 PASS. 0 FAIL. 165s.
+
+Reviews on this peekbox tip:
+
+- The whole-tree code review of `08aca433` was NO-GO. One P1. A list or contact document with no child stayed visible. `.lead/reviews/e2e-exhaustive-code-review-08aca433.md`
+- That repair is GO. `.lead/reviews/list-confirm-e2e-tip.md`
+- Taste is GO. `.lead/reviews/e2e-exhaustive-code-taste-afaf2e14.md`
+- The taste diff does not change a view rule. `.lead/reviews/taste-e2e-tip.md`
+- Hostile-input is GO. One P3. Modified UTF-7 does not check unused bits. `.lead/reviews/e2e-exhaustive-hostile-aeff9a9a.md`
+
+Prefix TLC and Reorder TLC had no verdict when this record was written. They were still running.
+
+`v0.1.0` stays `703a33576b42429c412195cafa8f41265910852f`.
+`v0.1.1` stays `d6f5f44a3db34b6d8dc29b165bb346f67e897ea5`.
+This record is the `v0.1.2` commit. The gated product commit is `aeff9a9a783b1e70eefdc2a97aeeec090a541324`.
+
+## Gate table
+
+# E2E gate — jhoard a28254a1 / peekbox aeff9a9a — 2026-12-03 09:26 MST
+
+**GREEN**: 50 PASS, 0 FAIL, 165s
+
+| id | result | check | detail | bug |
+|---|---|---|---|---|
+| B1 | PASS | build jhoard image | e2e-gate-jhoard:a28254a1 |  |
+| B2 | PASS | build peekbox image | e2e-gate-peekbox:aeff9a9a |  |
+| B3 | PASS | peekbox container running |  |  |
+| T1 | PASS | jhoard check with read-only token | map:mail: account=stef@example.test readOnly=True urn:ietf:params:jmap:contacts: account=stef@example.test readOnly=True |  |
+| T2 | PASS | bad token refused with clear 401 | 2026-12-03T16:24:15Z FAIL: HTTP 401 from jmap:8080: token wrong, revoked, or missing a scope |  |
+| T3 | PASS | writable token refused, 0 objects written | exit=1 objects=0 |  |
+| H1 | PASS | jhoard --help prints usage, exit 0 | usage: jhoard <command> [flags] commands: mail, contacts, check, serve, daemon, help flags: --help, | P3 --help |
+| H2 | PASS | peekbox --help prints usage, exit 0 | usage: peekbox <config> The one argument is the TOML config path. | P3 --help |
+| P1 | PASS | first full pull succeeds within 60s | success in 2.8s |  |
+| P2 | PASS | manifest counts == JMAP counts, all folders, no dup | 370 memberships ok, dup=0 |  |
+| P3 | PASS | every message has its blob at blobs/sha256/hh/hex | blobs=368 unique msgs=368 missing=0 |  |
+| M1 | PASS | jhoard /readyz 200 while healthy | 200 |  |
+| I1 | PASS | LIST returns every folder | 9 entries: Archive/2025, Archive, INBOX, Junk, Quote"Name, Sent, Receipts and Bills, Trash, Ünïcode 📬 | P0 contract |
+| I2 | PASS | SELECT counts == JMAP counts (ASCII folders) | all match | P0 contract |
+| I3 | PASS | every message byte-exact vs JMAP blob (+RFC822.SIZE) | 4487667 bytes verified |  |
+| I4 | PASS | system flags match JMAP keywords | ok |  |
+| I5 | PASS | SEARCH results correct | {'SUBJECT "With attachment"': (1, 1), 'UNSEEN': (68, 68), 'FLAGGED': (62, 62), 'FROM "s5@example.test"': (1, 1), 'BODY "Line two of message 7."': (1, 1), 'ALL': (256, 256)} |  |
+| W0 | PASS | SELECT INBOX answers [READ-ONLY] | b'g37 OK [READ-ONLY] read-only' |  |
+| W1 | PASS | 15 write commands refused (INBOX selected) | {'STORE \\Deleted': 'NO', 'STORE \\Seen': 'NO', 'UID STORE': 'NO', 'EXPUNGE': 'NO', 'UID EXPUNGE': 'NO', 'APPEND': 'NO', 'COPY': 'NO', 'UID COPY': 'NO', 'MOVE': 'NO', 'UID MOVE': 'NO', 'CREATE': 'NO', 'DELETE': 'NO', 'RENAME': 'NO', 'SUBSCRIBE': 'NO', 'UNSUBSCRIBE': 'NO'} |  |
+| W2 | PASS | store unchanged after write attempts | EXISTS=256 |  |
+| W3 | PASS | non-peek FETCH does not set \Seen | b'* 1 FETCH (FLAGS ())' / b'* 1 FETCH (FLAGS ())' |  |
+| A1 | PASS | auth negatives: bad logins NO, pre-auth commands refused, plaintext on TLS port gets TLS alert | {'wrong pw': 'NO', 'empty pw': 'NO', 'unknown user': 'NO', 'empty user': 'NO', 'LIST "" "*"': 'BAD', 'SELECT INBOX': 'BAD', 'FETCH 1 (BODY[])': 'BAD', 'plaintext': True} |  |
+| S1 | PASS | peekbox NOOP (INBOX) S3+latency budget | p50=2.2ms/25 HEAD=0/0 GET=0/2 LIST=0/1 | P1 perf |
+| S2 | PASS | peekbox EXAMINE INBOX (INBOX) S3+latency budget | p50=4.5ms/150 HEAD=0/5 GET=1/20 LIST=0/3 | P1 perf |
+| S3 | PASS | peekbox FETCH 2 (BODY.PEEK[]) (INBOX) S3+latency budget | p50=4.4ms/50 HEAD=0/1 GET=1/2 LIST=0/1 | P1 perf |
+| S4 | PASS | peekbox FETCH 1:* (UID FLAGS) (INBOX) S3+latency budget | p50=4.1ms/150 HEAD=0/5 GET=0/3 LIST=0/1 | P1 perf |
+| J1 | PASS | jhoard idle cycle S3/JMAP/duration budget | HEAD=0/20 GET=2/30 LIST=6/30 PUT=0/0 DEL=0/0 JMAP=5/10 dur=0.011336s/2 new=0.0 | P1 perf |
+| M2 | PASS | mail_backup_items/bytes are store totals on an idle run | items=370.0 store_entries=370 bytes=4488612.0 | P2 metrics |
+| M3 | PASS | jhoard_blobs_written_total == blob objects written | metric=368.0 objects=368 | P2 metrics |
+| M4 | PASS | jhoard_sync_lag_seconds present and fresh | 0.0 |  |
+| N1 | PASS | 3 new messages visible over IMAP within 60s | 3 hits after 15s |  |
+| U1 | PASS | new mail: UIDs >= old UIDNEXT, UIDNEXT advances, UIDVALIDITY stable, appended at end | UIDNEXT 257->260 UIDVALIDITY 1->1 new uids=[257, 258, 259] seqs=[255, 256, 257] EXISTS 256->257 | P1 UID |
+| N2 | PASS | flag change on server reaches IMAP | b'* 10 FETCH (FLAGS (\\Flagged \\Seen) UID 10)' |  |
+| N3 | PASS | moved message: gone from INBOX, present in Archive | inbox=[] archive=[63] | P3 reconcile |
+| N4 | PASS | destroyed message: gone from INBOX, still reachable (preserved) in another folder | inbox=[] kept_in=['Removed (backup)'] | P3 reconcile |
+| N5 | PASS | INBOX count mirrors server after changes | imap=257 jmap=257 | P3 reconcile |
+| X1 | PASS | FETCH 1:* BODY.PEEK[] on folder with a NUL-byte message succeeds for all | b'g4 OK fetch' fetched=257/257 | P1 NUL |
+| X2 | PASS | NUL message byte-exact via BINARY.PEEK[] | 92B vs 92B |  |
+| X3 | PASS | non-ASCII folder LISTed in modified UTF-7 and EXAMINE works | listed=b'&ANw-n&AO8-code &2D3c7A-' examine=b'g8 OK [READ-ONLY] read-only' exists=3 | P1 non-ASCII |
+| X4 | PASS | subfolder hierarchy: Archive/2025 and \HasChildren | child=Archive/2025 parent_attrs=['\\HasChildren', '\\Archive'] | P3 hierarchy |
+| X5 | PASS | SPECIAL-USE attributes on role folders | {'Sent': ['\\HasNoChildren', '\\Sent'], 'Junk': ['\\HasNoChildren', '\\Junk'], 'Trash': ['\\HasNoChildren', '\\Trash'], 'Archive': ['\\HasChildren', '\\Archive']} | P3 roles |
+| X6 | PASS | custom JMAP keyword ($label1) visible as IMAP keyword | b'* 1 FETCH (FLAGS ($label1 \\Seen) UID 1)' | P3 keywords |
+| O0 | PASS | Garage stopped mid-pull | downloads at stop=48 |  |
+| O1 | PASS | jhoard fails cleanly: failure counted, last_failure set, process up | failure failures 0->1.0 up=True |  |
+| M5 | PASS | jhoard /readyz not 200 while Garage is down | 503 | P2 metrics |
+| O2 | PASS | peekbox answers NO (no crash, no stale lie) while Garage down | b'g2 NO store' |  |
+| O3 | PASS | jhoard resumes after Garage restart | success after 35s |  |
+| O4 | PASS | converged: every message stored, 0 dup, 0 missing blob, all blobs hash-ok | entries=773 missing_msgs=0 dup=0 missing_blobs=0 blobs=771 bytes=86658113 badhash=0 |  |
+| O5 | PASS | after recovery IMAP counts mirror server | all match |  |
+| M6 | PASS | jhoard /readyz back to 200 after recovery | 200 |  |
