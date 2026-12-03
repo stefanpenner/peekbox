@@ -75,7 +75,8 @@ pub fn mailbox(
         kept,
         gens,
     } = classify(bucket, &prefix, account, mailbox_name, &listed)?;
-    let crate::view::ChainRead { view, tip } = read_kept(take_kept(manifests, &kept))?;
+    let chosen = take_kept(manifests, &kept);
+    let crate::view::ChainRead { view, tip } = read_kept(&chosen)?;
 
     let changes = stage_blobs(bucket, &prefix, incoming)?;
     let mut prev = empty_prev(account, mailbox_name, &view);
@@ -549,14 +550,12 @@ mod tests {
     use super::mailbox;
     use crate::bucket::Bucket;
     use crate::key::{self, hash16};
-    use crate::manifest::{Entry, Kind, Manifest};
+    use crate::manifest::{Kind, Manifest};
     use crate::memory::MemoryStore;
     use crate::policy::Policy;
     use crate::store::read_mailbox;
-    use crate::test_state::state;
+    use crate::test_state::{entry, state, HELLO};
     use crate::uid::synth_uid;
-
-    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
     fn mail(id: &str, flags: &str, date: &str, body: &[u8]) -> crate::commit::MailIn {
         crate::commit::MailIn {
@@ -680,14 +679,7 @@ mod tests {
             uidvalidity: 1,
             uidnext: 2,
             jmap_state: Some(state("bad")),
-            entries: vec![Entry {
-                uid: 1,
-                blob: HELLO.to_string(),
-                flags: vec!["\\Seen".to_string()],
-                internaldate: "2026-11-27T00:00:00Z".to_string(),
-                size: 5,
-                jmap_id: "A".to_string(),
-            }],
+            entries: vec![entry(1, "A")],
         }
     }
 

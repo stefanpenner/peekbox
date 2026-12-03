@@ -28,33 +28,31 @@ pub fn mailbox<S: ReadStore + ?Sized>(
 ) -> Result<VisibleView, Error> {
     let loaded = load_stable(store, account, mailbox)?;
     let parsed = parse_bodies(&loaded);
-    let known = pin.is_some().then(|| manifest_ids(&parsed));
     let sizes = blob_sizes(store, &parsed)?;
-    let view = read_kept(kept_manifests(account, mailbox, parsed, &sizes))?.view;
+    let (kept, rest) = split_kept(account, mailbox, parsed, &sizes);
+    let view = read_kept(&kept)?.view;
     store.note_fork(account, mailbox, view.fork);
-    if let (Some(pin), Some(known)) = (pin, known.as_ref()) {
-        if pin_lost(pin, &view, known) {
+    if let Some(pin) = pin {
+        let known = manifest_ids(&kept, &rest);
+        if pin_lost(pin, &view, &known) {
             return Err(Error::shrunk());
         }
     }
     Ok(view)
 }
 
-fn manifest_ids(parsed: &[Parsed<'_>]) -> BTreeSet<String> {
-    parsed
-        .iter()
-        .flat_map(|item| {
-            item.manifest
-                .entries
-                .iter()
-                .map(|entry| entry.jmap_id.clone())
-        })
+fn manifest_ids<'a>(kept: &'a [(String, Manifest)], rest: &'a [Manifest]) -> BTreeSet<&'a str> {
+    kept.iter()
+        .flat_map(|(_, manifest)| manifest.entries.iter())
+        .chain(rest.iter().flat_map(|manifest| manifest.entries.iter()))
+        .map(|entry| entry.jmap_id.as_str())
         .collect()
 }
 
-fn pin_lost(pin: &BTreeSet<String>, view: &VisibleView, known: &BTreeSet<String>) -> bool {
-    pin.iter()
-        .any(|id| !view.entries.iter().any(|entry| entry.jmap_id == *id) && !known.contains(id))
+fn pin_lost(pin: &BTreeSet<String>, view: &VisibleView, known: &BTreeSet<&str>) -> bool {
+    pin.iter().any(|id| {
+        !view.entries.iter().any(|entry| entry.jmap_id == *id) && !known.contains(id.as_str())
+    })
 }
 
 fn load_stable<S: ReadStore + ?Sized>(
@@ -117,17 +115,22 @@ fn blob_sizes<S: ReadStore + ?Sized>(
     Ok(sizes)
 }
 
-fn kept_manifests(
+fn split_kept(
     account: &str,
     mailbox: &str,
     parsed: Vec<Parsed<'_>>,
     sizes: &BTreeMap<String, u64>,
-) -> Vec<(String, Manifest)> {
-    parsed
-        .into_iter()
-        .filter(|item| reader_keeps(account, mailbox, item.key, item.body, &item.manifest, sizes))
-        .map(|item| (item.key.to_string(), item.manifest))
-        .collect()
+) -> (Vec<(String, Manifest)>, Vec<Manifest>) {
+    let mut kept = Vec::new();
+    let mut rest = Vec::new();
+    for item in parsed {
+        if reader_keeps(account, mailbox, item.key, item.body, &item.manifest, sizes) {
+            kept.push((item.key.to_string(), item.manifest));
+        } else {
+            rest.push(item.manifest);
+        }
+    }
+    (kept, rest)
 }
 
 #[cfg(test)]

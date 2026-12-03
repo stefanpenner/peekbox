@@ -107,8 +107,8 @@ mod tests {
     use super::{merge, Incoming};
     use crate::error::ErrorKind;
     use crate::manifest::{Entry, JmapState, Kind, Manifest};
+    use crate::test_state::{entry, HELLO};
 
-    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     const WORLD: &str = "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7";
 
     fn prev() -> Manifest {
@@ -122,14 +122,7 @@ mod tests {
             uidvalidity: 1,
             uidnext: 2,
             jmap_state: Some(JmapState::new("s1", "m1", "c1", "a1").unwrap()),
-            entries: vec![Entry {
-                uid: 1,
-                blob: HELLO.to_string(),
-                flags: vec!["\\Seen".to_string()],
-                internaldate: "2026-11-27T00:00:00Z".to_string(),
-                size: 5,
-                jmap_id: "A".to_string(),
-            }],
+            entries: vec![entry(1, "A")],
         }
     }
 

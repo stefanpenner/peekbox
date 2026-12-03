@@ -133,8 +133,9 @@ pub(crate) fn envelope(raw: &[u8]) -> Result<Envelope<'static>, PresentField> {
 }
 
 pub(crate) fn structure(raw: &[u8]) -> Option<BodyStructure<'static>> {
-    let (media, subtype, params) = content_type(raw);
-    let encoding = header_text(raw, b"content-transfer-encoding");
+    let parsed = fields(raw);
+    let (media, subtype, params) = content_type(&field_text(&parsed, b"content-type"));
+    let encoding = field_text(&parsed, b"content-transfer-encoding");
     let encoding = if encoding.is_empty() {
         default_encoding(body_bytes(raw))
     } else {
@@ -174,6 +175,7 @@ fn header_value(raw: &[u8], name: &[u8]) -> Option<Vec<u8>> {
         .map(|field| field.value)
 }
 
+#[cfg(test)]
 fn header_text(raw: &[u8], name: &[u8]) -> String {
     field_text(&fields(raw), name)
 }
@@ -364,8 +366,7 @@ fn optional_nstring(text: &str) -> Result<NString<'static>, PresentField> {
     NString::try_from(text.to_string()).map_err(|_| PresentField)
 }
 
-fn content_type(raw: &[u8]) -> (String, String, Vec<(IString<'static>, IString<'static>)>) {
-    let text = header_text(raw, b"content-type");
+fn content_type(text: &str) -> (String, String, Vec<(IString<'static>, IString<'static>)>) {
     if text.is_empty() {
         return ("text".to_string(), "plain".to_string(), Vec::new());
     }

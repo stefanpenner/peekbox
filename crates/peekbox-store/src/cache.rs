@@ -294,11 +294,10 @@ mod tests {
     use crate::memory::MemoryStore;
     use crate::policy::Policy;
     use crate::store::{read_mailbox, CommitStore, ListedManifest, ReadStore};
-    use crate::test_state::state;
+    use crate::test_state::{entry, state, HELLO};
     use crate::view::VisibleView;
 
     const POLL: Duration = Duration::from_secs(30);
-    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
     #[derive(Clone)]
     struct Counting {
@@ -419,17 +418,6 @@ mod tests {
         let now = clock();
         let (cached, counts) = open(store.clone(), Arc::clone(&now));
         (store, now, cached, counts)
-    }
-
-    fn entry(uid: u32, id: &str) -> Entry {
-        Entry {
-            uid,
-            blob: HELLO.to_string(),
-            flags: vec!["\\Seen".to_string()],
-            internaldate: "2026-11-27T00:00:00Z".to_string(),
-            size: 5,
-            jmap_id: id.to_string(),
-        }
     }
 
     fn manifest(seq: u64, parent: u64, entries: Vec<Entry>, uidnext: u32) -> Manifest {

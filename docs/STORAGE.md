@@ -241,7 +241,7 @@ sum by (account, mailbox) (increase(peekbox_manifest_fork_total[5m])) > 0
 
 The alert means two writers committed one mailbox. Run one pull for that account. The next commit merges the fork.
 
-A cache may store a manifest by its key and a blob by its hash. Loss of the cache does not change the view. The reader LISTs again on each command.
+A cache may store a manifest by its key and a blob by its hash. Loss of the cache does not change the view. The list cache returns the stored list until `idle_poll` ends. The default is 30 seconds. A cache hit does not LIST.
 
 ## Rust split
 

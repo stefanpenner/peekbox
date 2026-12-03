@@ -31,10 +31,10 @@ pub struct VisibleView {
     pub fork: bool,
 }
 
-#[derive(Clone)]
-struct Loaded {
-    key: String,
-    manifest: Manifest,
+#[derive(Clone, Copy)]
+struct Loaded<'a> {
+    key: &'a str,
+    manifest: &'a Manifest,
     confirmed: bool,
 }
 
@@ -80,7 +80,8 @@ pub(crate) fn read_chain(
     raws: &[RawManifest],
     blob_sizes: &BTreeMap<String, u64>,
 ) -> Result<ChainRead, Error> {
-    finish(&load(account, mailbox, raws, blob_sizes))
+    let items = load(account, mailbox, raws, blob_sizes);
+    read_kept(&items)
 }
 
 /// Build the chain from manifests the caller already parsed and kept.
@@ -90,25 +91,30 @@ pub(crate) fn read_chain(
 /// # Errors
 ///
 /// Returns invalid when `uidnext` is not greater than every uid.
-pub(crate) fn read_kept(items: Vec<(String, Manifest)>) -> Result<ChainRead, Error> {
-    let loaded = items
-        .into_iter()
+pub(crate) fn read_kept(items: &[(String, Manifest)]) -> Result<ChainRead, Error> {
+    let mut loaded = rows(items);
+    mark_confirmed(&mut loaded);
+    finish(&loaded)
+}
+
+fn rows(items: &[(String, Manifest)]) -> Vec<Loaded<'_>> {
+    items
+        .iter()
         .map(|(key, manifest)| Loaded {
-            key,
+            key: key.as_str(),
             manifest,
             confirmed: false,
         })
-        .collect();
-    finish(&mark_confirmed(loaded))
+        .collect()
 }
 
-fn finish(loaded: &[Loaded]) -> Result<ChainRead, Error> {
+fn finish(loaded: &[Loaded<'_>]) -> Result<ChainRead, Error> {
     let links = confirmed_links(loaded);
     let scanned = walk(snapshot_link(loaded), &links);
     let chain: Vec<String> = scanned
         .chain
         .iter()
-        .map(|id| loaded[*id].key.clone())
+        .map(|id| loaded[*id].key.to_string())
         .collect();
     let fork = scanned.fork
         || shared_parent(loaded)
@@ -124,7 +130,7 @@ fn finish(loaded: &[Loaded]) -> Result<ChainRead, Error> {
     let source = visible_manifest(loaded);
     let uidnext = view_uidnext(source, &entries)?;
     let uidvalidity = source.map_or(1, |item| item.manifest.uidvalidity);
-    let tip = tip_id.map(|id| loaded[id].manifest.clone());
+    let tip = tip_id.map(|id| Manifest::clone(loaded[id].manifest));
     Ok(ChainRead {
         view: VisibleView {
             seq,
@@ -142,31 +148,33 @@ fn load(
     mailbox: &str,
     raws: &[RawManifest],
     blob_sizes: &BTreeMap<String, u64>,
-) -> Vec<Loaded> {
+) -> Vec<(String, Manifest)> {
     let mut parsed = Vec::new();
     for raw in raws {
-        let Some(item) = accept(account, mailbox, raw, blob_sizes) else {
+        let Some(manifest) = accepted_manifest(account, mailbox, &raw.key, &raw.body, blob_sizes)
+        else {
             continue;
         };
-        parsed.push(item);
-    }
-    mark_confirmed(parsed)
-}
-
-fn mark_confirmed(mut parsed: Vec<Loaded>) -> Vec<Loaded> {
-    let confirmed_seq: BTreeSet<u64> = parsed
-        .iter()
-        .filter(|item| {
-            parsed
-                .iter()
-                .any(|other| other.key != item.key && other.manifest.parent == item.manifest.seq)
-        })
-        .map(|item| item.manifest.seq)
-        .collect();
-    for item in &mut parsed {
-        item.confirmed = confirmed_seq.contains(&item.manifest.seq);
+        parsed.push((raw.key.clone(), manifest));
     }
     parsed
+}
+
+fn mark_confirmed(parsed: &mut [Loaded<'_>]) {
+    let mut kids: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (index, item) in parsed.iter().enumerate() {
+        kids.entry(item.manifest.parent).or_default().push(index);
+    }
+    let flags: Vec<bool> = parsed
+        .iter()
+        .map(|item| {
+            kids.get(&item.manifest.seq)
+                .is_some_and(|group| group.iter().any(|kid| parsed[*kid].key != item.key))
+        })
+        .collect();
+    for (item, flag) in parsed.iter_mut().zip(flags) {
+        item.confirmed = flag;
+    }
 }
 
 /// A body the reader keeps. The key hash, the seq, and the account must match.
@@ -199,20 +207,6 @@ fn accepted_manifest(
 ) -> Option<Manifest> {
     let manifest = Manifest::parse(body).ok()?;
     reader_keeps(account, mailbox, key, body, &manifest, blob_sizes).then_some(manifest)
-}
-
-fn accept(
-    account: &str,
-    mailbox: &str,
-    raw: &RawManifest,
-    blob_sizes: &BTreeMap<String, u64>,
-) -> Option<Loaded> {
-    let manifest = accepted_manifest(account, mailbox, &raw.key, &raw.body, blob_sizes)?;
-    Some(Loaded {
-        key: raw.key.clone(),
-        manifest,
-        confirmed: false,
-    })
 }
 
 /// One object the snapshot walk can follow.
@@ -286,7 +280,7 @@ pub(crate) fn walk(start: Option<Link<'_>>, confirmed: &[Link<'_>]) -> ChainWalk
     }
 }
 
-fn newest_snapshot(loaded: &[Loaded]) -> Option<usize> {
+fn newest_snapshot(loaded: &[Loaded<'_>]) -> Option<usize> {
     loaded
         .iter()
         .enumerate()
@@ -296,29 +290,29 @@ fn newest_snapshot(loaded: &[Loaded]) -> Option<usize> {
                 .manifest
                 .seq
                 .cmp(&left.manifest.seq)
-                .then_with(|| left.key.cmp(&right.key))
+                .then_with(|| left.key.cmp(right.key))
         })
         .map(|(index, _)| index)
 }
 
-fn confirmed_links(loaded: &[Loaded]) -> Vec<Link<'_>> {
+fn confirmed_links<'a>(loaded: &'a [Loaded<'a>]) -> Vec<Link<'a>> {
     loaded
         .iter()
         .enumerate()
         .filter(|(_, item)| item.confirmed)
         .map(|(id, item)| Link {
             id,
-            key: item.key.as_str(),
+            key: item.key,
             seq: item.manifest.seq,
             parent: item.manifest.parent,
         })
         .collect()
 }
 
-fn snapshot_link(loaded: &[Loaded]) -> Option<Link<'_>> {
+fn snapshot_link<'a>(loaded: &'a [Loaded<'a>]) -> Option<Link<'a>> {
     newest_snapshot(loaded).map(|id| Link {
         id,
-        key: loaded[id].key.as_str(),
+        key: loaded[id].key,
         seq: loaded[id].manifest.seq,
         parent: loaded[id].manifest.parent,
     })
@@ -326,7 +320,7 @@ fn snapshot_link(loaded: &[Loaded]) -> Option<Link<'_>> {
 
 /// Chain tip, plus each confirmed sibling the walk did not follow.
 /// No confirmed chain: every loaded index.
-fn live_indexes(loaded: &[Loaded]) -> Vec<usize> {
+fn live_indexes(loaded: &[Loaded<'_>]) -> Vec<usize> {
     let scanned = walk(snapshot_link(loaded), &confirmed_links(loaded));
     let mut tips: Vec<usize> = scanned.chain.last().copied().into_iter().collect();
     tips.extend(scanned.losing);
@@ -337,7 +331,7 @@ fn live_indexes(loaded: &[Loaded]) -> Vec<usize> {
     }
 }
 
-fn live_ids(loaded: &[Loaded]) -> BTreeSet<&str> {
+fn live_ids<'a>(loaded: &'a [Loaded<'a>]) -> BTreeSet<&'a str> {
     let mut ids = BTreeSet::new();
     for index in live_indexes(loaded) {
         for entry in &loaded[index].manifest.entries {
@@ -347,7 +341,7 @@ fn live_ids(loaded: &[Loaded]) -> BTreeSet<&str> {
     ids
 }
 
-fn shared_parent(loaded: &[Loaded]) -> bool {
+fn shared_parent(loaded: &[Loaded<'_>]) -> bool {
     let mut seen = BTreeSet::new();
     for item in loaded {
         if !item.confirmed {
@@ -360,7 +354,7 @@ fn shared_parent(loaded: &[Loaded]) -> bool {
     false
 }
 
-fn shared_confirm(loaded: &[Loaded]) -> bool {
+fn shared_confirm(loaded: &[Loaded<'_>]) -> bool {
     let mut seen = BTreeSet::new();
     for item in loaded {
         if item.manifest.kind != Kind::Confirm {
@@ -373,7 +367,7 @@ fn shared_confirm(loaded: &[Loaded]) -> bool {
     false
 }
 
-fn shared_fork_ids(loaded: &[Loaded]) -> BTreeSet<String> {
+fn shared_fork_ids(loaded: &[Loaded<'_>]) -> BTreeSet<String> {
     let mut counts: BTreeMap<(u64, &str), usize> = BTreeMap::new();
     for item in loaded.iter().filter(|item| item.confirmed) {
         let mut ids = BTreeSet::new();
@@ -391,7 +385,7 @@ fn shared_fork_ids(loaded: &[Loaded]) -> BTreeSet<String> {
         .collect()
 }
 
-fn ancestor_keys(loaded: &[Loaded]) -> BTreeSet<&str> {
+fn ancestor_keys<'a>(loaded: &'a [Loaded<'a>]) -> BTreeSet<&'a str> {
     let Some(start) = newest_snapshot(loaded) else {
         return BTreeSet::new();
     };
@@ -406,7 +400,7 @@ fn ancestor_keys(loaded: &[Loaded]) -> BTreeSet<&str> {
             if !item.confirmed || item.manifest.seq != parent {
                 continue;
             }
-            if keys.insert(item.key.as_str()) {
+            if keys.insert(item.key) {
                 pending.push(item.manifest.parent);
             }
         }
@@ -414,31 +408,31 @@ fn ancestor_keys(loaded: &[Loaded]) -> BTreeSet<&str> {
     keys
 }
 
-fn off_chain(loaded: &[Loaded], chain: &[String]) -> bool {
+fn off_chain(loaded: &[Loaded<'_>], chain: &[String]) -> bool {
     let ancestors = ancestor_keys(loaded);
     loaded.iter().any(|item| {
         item.confirmed
-            && !ancestors.contains(item.key.as_str())
-            && !chain.iter().any(|key| key == &item.key)
+            && !ancestors.contains(item.key)
+            && !chain.iter().any(|key| key.as_str() == item.key)
     })
 }
 
 /// Highest seq, then the lowest key. This manifest supplies `uidnext`.
-fn visible_manifest(loaded: &[Loaded]) -> Option<&Loaded> {
+fn visible_manifest<'a>(loaded: &'a [Loaded<'a>]) -> Option<&'a Loaded<'a>> {
     loaded.iter().min_by(|left, right| {
         right
             .manifest
             .seq
             .cmp(&left.manifest.seq)
-            .then_with(|| left.key.cmp(&right.key))
+            .then_with(|| left.key.cmp(right.key))
     })
 }
 
-fn assign_uids(loaded: &[Loaded]) -> Vec<Entry> {
+fn assign_uids(loaded: &[Loaded<'_>]) -> Vec<Entry> {
     let live = live_ids(loaded);
     let shared = shared_fork_ids(loaded);
     let mut order: Vec<usize> = (0..loaded.len()).collect();
-    order.sort_by(|&left, &right| loaded[left].key.cmp(&loaded[right].key));
+    order.sort_by(|&left, &right| loaded[left].key.cmp(loaded[right].key));
     let mut fields: BTreeMap<String, Entry> = BTreeMap::new();
     for index in order {
         let item = &loaded[index];
@@ -463,7 +457,7 @@ fn assign_uids(loaded: &[Loaded]) -> Vec<Entry> {
     entries
 }
 
-fn view_uidnext(tip: Option<&Loaded>, entries: &[Entry]) -> Result<u32, Error> {
+fn view_uidnext(tip: Option<&Loaded<'_>>, entries: &[Entry]) -> Result<u32, Error> {
     let uidnext = tip.map_or(1, |item| item.manifest.uidnext);
     if entries.iter().any(|entry| entry.uid >= uidnext) {
         return Err(Error::invalid("uidnext"));
@@ -479,20 +473,7 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::key::{hash16, manifest_key};
     use crate::manifest::{Entry, Kind, Manifest};
-    use crate::test_state::state;
-
-    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-
-    fn entry(uid: u32, id: &str) -> Entry {
-        Entry {
-            uid,
-            blob: HELLO.to_string(),
-            flags: vec!["\\Seen".to_string()],
-            internaldate: "2026-11-27T00:00:00Z".to_string(),
-            size: 5,
-            jmap_id: id.to_string(),
-        }
-    }
+    use crate::test_state::{entry, state, HELLO};
 
     fn manifest(
         seq: u64,
@@ -567,7 +548,7 @@ mod tests {
             ("c".to_string(), delta),
             ("d".to_string(), delta_stamp),
         ];
-        let got = read_kept(items.clone()).unwrap();
+        let got = read_kept(&items).unwrap();
         assert_eq!(got.view.entries[0].jmap_id, "A");
         assert_eq!(got.view.entries[0].uid, 10);
         assert_eq!(got.view.entries[0].flags, vec!["\\Flagged".to_string()]);
@@ -575,7 +556,7 @@ mod tests {
         assert_eq!(got.view.entries[1].uid, 11);
         assert_eq!(got.view.uidnext, 12);
         assert_eq!(got.view.uidvalidity, 4);
-        let again = read_kept(items).unwrap();
+        let again = read_kept(&items).unwrap();
         assert_eq!(again.view.entries[0].uid, got.view.entries[0].uid);
         assert_eq!(again.view.entries[1].uid, got.view.entries[1].uid);
     }
@@ -1010,7 +991,7 @@ mod tests {
             body: b"{".to_vec(),
         });
         let from_body = read_chain("acct", "box", &raws, &sizes()).unwrap();
-        let kept = raws
+        let kept: Vec<_> = raws
             .iter()
             .filter_map(|item| {
                 let manifest = Manifest::parse(&item.body).ok()?;
@@ -1018,7 +999,7 @@ mod tests {
                     .then_some((item.key.clone(), manifest))
             })
             .collect();
-        let from_kept = read_kept(kept).unwrap();
+        let from_kept = read_kept(&kept).unwrap();
         assert_eq!(from_body.view, from_kept.view);
         assert_eq!(from_body.tip, from_kept.tip);
     }

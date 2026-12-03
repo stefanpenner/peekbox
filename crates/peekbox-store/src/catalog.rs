@@ -399,6 +399,29 @@ struct StoredList {
     written_unix: u64,
 }
 
+fn mark_confirmed<T>(
+    docs: &mut [T],
+    key: impl Fn(&T) -> &str,
+    seq: impl Fn(&T) -> u64,
+    parent: impl Fn(&T) -> u64,
+    set: impl Fn(&mut T, bool),
+) {
+    let mut kids: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (index, doc) in docs.iter().enumerate() {
+        kids.entry(parent(doc)).or_default().push(index);
+    }
+    let flags: Vec<bool> = docs
+        .iter()
+        .map(|doc| {
+            kids.get(&seq(doc))
+                .is_some_and(|group| group.iter().any(|kid| key(&docs[*kid]) != key(doc)))
+        })
+        .collect();
+    for (doc, flag) in docs.iter_mut().zip(flags) {
+        set(doc, flag);
+    }
+}
+
 fn load_lists(
     bucket: &impl Bucket,
     account: &str,
@@ -431,15 +454,13 @@ fn load_lists(
             written_unix: meta.written_unix,
         });
     }
-    let parents: Vec<(String, u64)> = docs
-        .iter()
-        .map(|doc| (doc.key.clone(), doc.doc.parent))
-        .collect();
-    for doc in &mut docs {
-        doc.confirmed = parents
-            .iter()
-            .any(|(key, parent)| key != &doc.key && *parent == doc.doc.seq);
-    }
+    mark_confirmed(
+        &mut docs,
+        |doc| doc.key.as_str(),
+        |doc| doc.doc.seq,
+        |doc| doc.doc.parent,
+        |doc, flag| doc.confirmed = flag,
+    );
     Ok((docs, rejected))
 }
 
@@ -556,13 +577,13 @@ fn load_contacts(
             written_unix: meta.written_unix,
         });
     }
-    for index in 0..docs.len() {
-        let seq = docs[index].doc.seq;
-        let key = docs[index].key.clone();
-        docs[index].confirmed = docs
-            .iter()
-            .any(|other| other.key != key && other.doc.parent == seq);
-    }
+    mark_confirmed(
+        &mut docs,
+        |doc| doc.key.as_str(),
+        |doc| doc.doc.seq,
+        |doc| doc.doc.parent,
+        |doc, flag| doc.confirmed = flag,
+    );
     Ok(docs)
 }
 
